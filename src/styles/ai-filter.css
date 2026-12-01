@@ -1,0 +1,205 @@
+/* AI Feed Filter & One-Click Block styles — aligned with X-Posed Graphite theme tokens */
+
+/* Reversible hiding of all posts from an auto-blocked or one-click-blocked user */
+article[data-testid="tweet"][data-x-auto-blocked-user] {
+    display: none !important;
+}
+
+/* One-click Block button injected beside tweet More (caret) button */
+.x-one-click-block-wrap {
+    appearance: none;
+    border: 0;
+    margin: 0 2px 0 0;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 9999px;
+    cursor: pointer;
+    background: transparent;
+    color: rgb(113, 118, 123);
+    transition: background-color 0.16s ease, color 0.16s ease;
+    pointer-events: auto;
+    position: relative;
+    z-index: 5;
+    flex-shrink: 0;
+}
+
+.x-one-click-block-wrap:hover {
+    background-color: rgba(244, 33, 46, 0.12);
+    color: rgb(244, 33, 46);
+}
+
+.x-one-click-block-wrap:focus-visible {
+    outline: 2px solid var(--xp-accent, #3fd0a5);
+    outline-offset: -2px;
+}
+
+.x-one-click-block-btn {
+    width: 18px;
+    height: 18px;
+    display: block;
+    fill: currentColor;
+}
+
+/* AI Feed Filter inline article panel */
+article[data-testid="tweet"]:has(> .lff-panel[data-lff-owned]) {
+    flex-direction: column !important;
+}
+
+article[data-testid="tweet"].lff-collapsed > :not([data-lff-owned]),
+article[data-testid="tweet"]:has(> .lff-panel[data-lff-owned][data-lff-collapsed="true"]) > :not([data-lff-owned]) {
+    display: none !important;
+}
+
+article[data-testid="tweet"]:has(> .lff-panel[data-lff-owned][data-lff-hidden="true"]),
+[data-testid="cellInnerDiv"][data-lff-hidden-cell="true"]:has(article[data-testid="tweet"] > .lff-panel[data-lff-owned][data-lff-hidden="true"]) {
+    display: none !important;
+}
+
+.lff-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    align-self: stretch;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    padding: 10px 14px;
+    border: 1px solid var(--xp-border, rgba(255, 255, 255, 0.12));
+    border-left: 3px solid var(--xp-filter-accent, #e07a9a);
+    border-radius: 8px;
+    color: var(--xp-text, #e6edf3);
+    background: var(--xp-surface, #16181c);
+    font-family: var(--xp-font-ui, system-ui, -apple-system, sans-serif);
+    font-size: 13px;
+    line-height: 1.45;
+    margin: 4px 0;
+}
+
+.lff-reason {
+    flex: 1 1 200px;
+    font-weight: 500;
+}
+
+.lff-snippet {
+    flex-basis: 100%;
+    padding: 6px 10px;
+    border-left: 2px solid var(--xp-border, rgba(255, 255, 255, 0.16));
+    border-radius: 4px;
+    background: var(--xp-surface-2, rgba(255, 255, 255, 0.04));
+    color: var(--xp-text-dim, #b0b8c1);
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 120px;
+    overflow-y: auto;
+}
+
+.lff-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.lff-actions[hidden] {
+    display: none;
+}
+
+.lff-panel button {
+    appearance: none;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--xp-text, #e6edf3);
+    background: var(--xp-surface-2, rgba(255, 255, 255, 0.06));
+    border: 1px solid var(--xp-border, rgba(255, 255, 255, 0.16));
+    border-radius: 6px;
+    padding: 4px 10px;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.lff-panel button:hover {
+    border-color: var(--xp-text-dim, #8b949e);
+}
+
+.lff-panel button.lff-btn-danger {
+    color: var(--xp-danger, #f87171);
+    border-color: rgba(248, 113, 113, 0.35);
+}
+
+.lff-panel button.lff-btn-danger:hover {
+    background: rgba(248, 113, 113, 0.14);
+}
+
+.lff-panel button:focus-visible {
+    outline: 2px solid var(--xp-accent, #3fd0a5);
+    outline-offset: 2px;
+}
+
+.lff-reviewed {
+    padding: 5px 10px;
+    border-color: transparent;
+    border-left-width: 2px;
+    border-left-color: var(--xp-border, rgba(255, 255, 255, 0.12));
+    background: transparent;
+    font-size: 12px;
+    color: var(--xp-text-dim, #8b949e);
+}
+
+.lff-status {
+    flex-basis: 100%;
+    font-size: 12px;
+    color: var(--xp-accent, #3fd0a5);
+}
+
+.lff-status:empty {
+    display: none;
+}
+
+.lff-why {
+    flex-basis: 100%;
+    max-height: 360px;
+    overflow: auto;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--xp-border, rgba(255, 255, 255, 0.12));
+    font-size: 12px;
+    color: var(--xp-text-dim, #8b949e);
+}
+
+.lff-why[hidden] {
+    display: none;
+}
+
+.lff-why p {
+    margin: 4px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.lff-notice {
+    position: fixed;
+    z-index: 2147483646;
+    bottom: 14px;
+    left: 14px;
+    max-width: min(380px, 85vw);
+    padding: 10px 14px;
+    border: 1px solid var(--xp-border, rgba(255, 255, 255, 0.14));
+    border-radius: 8px;
+    background: var(--xp-surface, #16181c);
+    color: var(--xp-text, #e6edf3);
+    font-family: var(--xp-font-ui, system-ui, sans-serif);
+    font-size: 13px;
+    line-height: 1.5;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+    pointer-events: none;
+}

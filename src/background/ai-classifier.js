@@ -1,0 +1,724 @@
+/**
+ * AI Feed Filter background controller & classifier.
+ * Coordinates OpenAI Decisions API (`gpt-6-luna`) + optional local companion server,
+ * priority concurrency queue, score caching, stats, and saved examples.
+ */
+import browserAPI from '../shared/browser-api.js';
+import {
+    AI_STORAGE_KEYS,
+    DEFAULT_AI_RUBRIC,
+    DEFAULT_OPENAI_MODEL,
+    EMPTY_AI_STATS,
+    cloneDefaultAiSettings,
+    cloneDefaultRubric,
+    normalizeAllowlist,
+    validateAiSettingsPatch,
+    validateRubric
+} from '../shared/ai-defaults.js';
+import { sha256Hex, postKey } from '../shared/ai-hash.js';
+import { decidePost, preserve } from '../shared/ai-policy.js';
+import {
+    AiProviderError,
+    classifyWithLocalServer,
+    classifyWithOpenAI,
+    fetchLocalCapabilities,
+    testOpenAIConnection,
+    updateLocalRubric
+} from './ai-provider.js';
+import * as aiDb from './ai-database.js';
+
+class PriorityQueue {
+    constructor(maxConcurrency = 4, maxQueue = 48) {
+        this.maxConcurrency = maxConcurrency;
+        this.maxQueue = maxQueue;
+        this.active = 0;
+        this.inFlight = new Map();
+        this.waiting = [];
+    }
+
+    setConcurrency(limit) {
+        this.maxConcurrency = Math.max(1, limit);
+    }
+
+    stop() {
+        const dropped = this.waiting.splice(0);
+        for (const item of dropped) {
+            this.inFlight.delete(item.key);
+            item.reject(new AiProviderError('superseded'));
+        }
+    }
+
+    enqueue(key, priority, deadlineMs, task) {
+        const existing = this.inFlight.get(key);
+        if (existing) {
+            if (priority && !existing.priority) existing.priority = true;
+            return existing.promise;
+        }
+        const entry = {
+            key,
+            priority: Boolean(priority),
+            deadlineAt: Date.now() + Math.max(1000, deadlineMs),
+            task,
+            resolve: null,
+            reject: null,
+            promise: null
+        };
+        entry.promise = new Promise((resolve, reject) => {
+            entry.resolve = resolve;
+            entry.reject = reject;
+        });
+        this.inFlight.set(key, entry);
+        this.waiting.push(entry);
+        if (this.waiting.length > this.maxQueue) {
+            const victimIdx = this.waiting.findIndex(item => !item.priority);
+            const dropIdx = victimIdx >= 0 ? victimIdx : 0;
+            const [dropped] = this.waiting.splice(dropIdx, 1);
+            if (dropped) {
+                this.inFlight.delete(dropped.key);
+                dropped.reject(new AiProviderError('overload'));
+            }
+        }
+        this._pump();
+        return entry.promise;
+    }
+
+    _pump() {
+        while (this.active < this.maxConcurrency && this.waiting.length > 0) {
+            this.waiting.sort((a, b) => Number(b.priority) - Number(a.priority) || a.deadlineAt - b.deadlineAt);
+            const next = this.waiting.shift();
+            if (!next) return;
+            const remaining = next.deadlineAt - Date.now();
+            if (remaining < 200) {
+                this.inFlight.delete(next.key);
+                next.reject(new AiProviderError('deadline_expired'));
+                continue;
+            }
+            this.active++;
+            Promise.resolve()
+                .then(() => next.task(remaining))
+                .then(value => next.resolve(value), error => next.reject(error))
+                .finally(() => {
+                    this.active--;
+                    if (this.inFlight.get(next.key) === next) this.inFlight.delete(next.key);
+                    this._pump();
+                });
+        }
+    }
+}
+
+export function maskApiKey(key) {
+    if (!key || typeof key !== 'string' || key.length < 10) return '';
+    return `${key.slice(0, 10)}...${key.slice(-4)}`;
+}
+
+export class AiFeedService {
+    constructor({
+        storage = browserAPI.storage.local,
+        fetchImpl = (...args) => fetch(...args),
+        getGlobalAllowlist = () => new Set(),
+        onSettingsChanged = () => {}
+    } = {}) {
+        this.storage = storage;
+        this.fetchImpl = fetchImpl;
+        this.getGlobalAllowlist = getGlobalAllowlist;
+        this.onSettingsChanged = onSettingsChanged;
+
+        this.initialized = false;
+        this.initPromise = null;
+        this.settings = cloneDefaultAiSettings();
+        this.rubric = cloneDefaultRubric();
+        this.stats = { ...EMPTY_AI_STATS };
+        this.recentEvals = [];
+        this.apiKey = '';
+        this.localToken = '';
+        this.lastError = null;
+        this.localCapabilities = null;
+        this.localCheckedAt = 0;
+        this.blockedUntil = 0;
+        this.generation = 0;
+        this.queue = new PriorityQueue(4, 48);
+        this.writeChain = Promise.resolve();
+    }
+
+    async init() {
+        if (this.initialized) return;
+        if (this.initPromise) return this.initPromise;
+        this.initPromise = (async () => {
+            try {
+                if (typeof this.storage.setAccessLevel === 'function') {
+                    await this.storage.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
+                }
+                const keys = Object.values(AI_STORAGE_KEYS);
+                const data = await this.storage.get(keys);
+
+                if (data[AI_STORAGE_KEYS.SETTINGS] && typeof data[AI_STORAGE_KEYS.SETTINGS] === 'object') {
+                    this.settings = { ...cloneDefaultAiSettings(), ...data[AI_STORAGE_KEYS.SETTINGS] };
+                } else {
+                    await this.storage.set({ [AI_STORAGE_KEYS.SETTINGS]: this.settings });
+                }
+
+                const storedRubric = data[AI_STORAGE_KEYS.RUBRIC];
+                const customRubric = data[AI_STORAGE_KEYS.RUBRIC_CUSTOM] === true;
+                if (storedRubric && validateRubric(storedRubric) &&
+                    (customRubric || storedRubric.version >= DEFAULT_AI_RUBRIC.version)) {
+                    this.rubric = storedRubric;
+                } else {
+                    this.rubric = cloneDefaultRubric();
+                    await this.storage.set({
+                        [AI_STORAGE_KEYS.RUBRIC]: this.rubric,
+                        [AI_STORAGE_KEYS.RUBRIC_CUSTOM]: false
+                    });
+                }
+
+                if (data[AI_STORAGE_KEYS.STATS] && typeof data[AI_STORAGE_KEYS.STATS] === 'object') {
+                    this.stats = { ...EMPTY_AI_STATS, ...data[AI_STORAGE_KEYS.STATS] };
+                }
+
+                if (Array.isArray(data[AI_STORAGE_KEYS.RECENT_EVALS])) {
+                    this.recentEvals = data[AI_STORAGE_KEYS.RECENT_EVALS].slice(0, 50);
+                }
+
+                if (typeof data[AI_STORAGE_KEYS.ERROR] === 'string') {
+                    this.lastError = data[AI_STORAGE_KEYS.ERROR];
+                }
+
+                if (typeof data[AI_STORAGE_KEYS.LOCAL_TOKEN] === 'string') {
+                    this.localToken = data[AI_STORAGE_KEYS.LOCAL_TOKEN];
+                }
+
+                const storedKey = data[AI_STORAGE_KEYS.OPENAI_KEY];
+                if (typeof storedKey === 'string' && storedKey.trim()) {
+                    this.apiKey = storedKey.trim();
+                }
+
+                this.queue.setConcurrency(this.settings.provider === 'openai' ? 4 : 1);
+                this.initialized = true;
+                void Promise.allSettled([
+                    aiDb.pruneStore('scores', 5000),
+                    aiDb.pruneStore('overrides', 5000),
+                    aiDb.pruneStore('examples', 5000),
+                    aiDb.pruneStore('presentations', 5000)
+                ]);
+            } finally {
+                this.initPromise = null;
+            }
+        })();
+        return this.initPromise;
+    }
+
+    _enqueueWrite(fn) {
+        const task = this.writeChain.then(fn);
+        this.writeChain = task.catch(() => {});
+        return task;
+    }
+
+    getSettings() {
+        return { ...this.settings };
+    }
+
+    async getRubricHash() {
+        return sha256Hex(this.rubric);
+    }
+
+    async getConfigHash() {
+        if (this.settings.provider === 'local' && this.localCapabilities?.config_hash) {
+            return this.localCapabilities.config_hash;
+        }
+        const rubricHash = await this.getRubricHash();
+        return sha256Hex({
+            provider: this.settings.provider,
+            model: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
+            rubricHash
+        });
+    }
+
+    async getCapabilities() {
+        await this.init();
+        if (this.settings.provider === 'local') {
+            return this.localCapabilities;
+        }
+        const rubricHash = await this.getRubricHash();
+        const configHash = await this.getConfigHash();
+        const modelId = this.settings.openaiModel || DEFAULT_OPENAI_MODEL;
+        const ready = Boolean(this.apiKey);
+        return {
+            schema_version: '1',
+            ready,
+            provider: 'openai',
+            semantics: 'noul',
+            model: {
+                id: modelId,
+                revision: 'decisions-v1',
+                quantization: 'cloud',
+                runtime: 'OpenAI Decisions API',
+                package_version: '1',
+                fingerprint: await sha256Hex({ provider: 'openai', model: modelId })
+            },
+            rubric: this.rubric,
+            rubric_hash: rubricHash,
+            config_hash: configHash,
+            limits: { max_body_bytes: 65536, max_prompt_tokens: 16000, max_queue: 48 },
+            error: ready ? this.lastError : 'missing_api_key'
+        };
+    }
+
+    async setError(code) {
+        this.lastError = code || null;
+        await this.storage.set({ [AI_STORAGE_KEYS.ERROR]: this.lastError });
+    }
+
+    async recordStats({ processed = 0, filtered = 0, blocked = 0, errors = 0, tokensUsed = 0 }) {
+        return this._enqueueWrite(async () => {
+            this.stats = {
+                processed: this.stats.processed + processed,
+                filtered: this.stats.filtered + filtered,
+                blocked: this.stats.blocked + blocked,
+                errors: this.stats.errors + errors,
+                tokensUsed: this.stats.tokensUsed + tokensUsed
+            };
+            await this.storage.set({ [AI_STORAGE_KEYS.STATS]: this.stats });
+        });
+    }
+
+    async recordEvaluation(entry) {
+        return this._enqueueWrite(async () => {
+            this.recentEvals = [entry, ...this.recentEvals].slice(0, 50);
+            await this.storage.set({ [AI_STORAGE_KEYS.RECENT_EVALS]: this.recentEvals });
+        });
+    }
+
+    async clearRecentEvals() {
+        await this.init();
+        return this._enqueueWrite(async () => {
+            this.recentEvals = [];
+            await this.storage.set({ [AI_STORAGE_KEYS.RECENT_EVALS]: [] });
+            return { ok: true };
+        });
+    }
+
+    invalidate() {
+        this.generation++;
+        this.queue.stop();
+        this.blockedUntil = 0;
+    }
+
+    async getView() {
+        await this.init();
+        const capabilities = await this.getCapabilities();
+        const cacheCounts = await aiDb.getCacheCounts();
+        return {
+            success: true,
+            settings: { ...this.settings },
+            rubric: JSON.parse(JSON.stringify(this.rubric)),
+            capabilities,
+            stats: { ...this.stats },
+            recentEvals: [...this.recentEvals],
+            cacheCounts,
+            lastError: this.lastError,
+            hasApiKey: Boolean(this.apiKey),
+            maskedApiKey: maskApiKey(this.apiKey),
+            localPaired: Boolean(this.localToken)
+        };
+    }
+
+    async getContentSettings() {
+        await this.init();
+        return {
+            success: true,
+            settings: { ...this.settings },
+            rubric: JSON.parse(JSON.stringify(this.rubric)),
+            config_hash: await this.getConfigHash(),
+            ready: this.settings.provider === 'openai' ? Boolean(this.apiKey) : Boolean(this.localToken)
+        };
+    }
+
+    async saveSettings(patch) {
+        await this.init();
+        if (!validateAiSettingsPatch(patch)) {
+            return { success: false, error: 'Invalid AI filter settings.' };
+        }
+        const cleaned = { ...patch };
+        if ('allowlist' in cleaned) cleaned.allowlist = normalizeAllowlist(cleaned.allowlist);
+        const providerChanged = cleaned.provider && cleaned.provider !== this.settings.provider;
+        this.settings = { ...this.settings, ...cleaned, version: 2 };
+        this.queue.setConcurrency(this.settings.provider === 'openai' ? 4 : 1);
+        if (cleaned.mode === 'paused' || cleaned.enabled === false || providerChanged) {
+            this.invalidate();
+        }
+        await this.storage.set({ [AI_STORAGE_KEYS.SETTINGS]: this.settings });
+        this.onSettingsChanged(this.settings);
+        return { success: true, settings: { ...this.settings } };
+    }
+
+    async setApiKey(rawKey) {
+        await this.init();
+        const cleaned = typeof rawKey === 'string' ? rawKey.trim() : '';
+        this.apiKey = cleaned;
+        this.blockedUntil = 0;
+        await this.storage.set({
+            [AI_STORAGE_KEYS.OPENAI_KEY]: cleaned,
+            [AI_STORAGE_KEYS.OPENAI_KEY_CLEARED]: !cleaned
+        });
+        await this.setError(cleaned ? null : 'missing_api_key');
+        this.invalidate();
+        this.onSettingsChanged(this.settings);
+        return {
+            success: true,
+            hasApiKey: Boolean(this.apiKey),
+            maskedApiKey: maskApiKey(this.apiKey)
+        };
+    }
+
+    async testConnection(candidateKey) {
+        await this.init();
+        if (this.settings.provider === 'local') {
+            try {
+                const caps = await fetchLocalCapabilities({
+                    baseUrl: this.settings.localServerUrl,
+                    token: this.localToken,
+                    fetchImpl: this.fetchImpl
+                });
+                this.localCapabilities = caps;
+                this.localCheckedAt = Date.now();
+                await this.setError(caps.error || null);
+                return { success: true, provider: 'local', model: caps.model?.id || 'local', ready: Boolean(caps.ready) };
+            } catch (error) {
+                const code = error instanceof AiProviderError ? error.code : 'connection_failure';
+                await this.setError(code);
+                return { success: false, error: code, detail: error?.detail || '' };
+            }
+        }
+        const keyToTest = typeof candidateKey === 'string' && candidateKey.trim() ? candidateKey.trim() : this.apiKey;
+        try {
+            const result = await testOpenAIConnection({
+                apiKey: keyToTest,
+                model: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
+                fetchImpl: this.fetchImpl
+            });
+            await this.setError(null);
+            return { success: true, provider: 'openai', ...result };
+        } catch (error) {
+            const code = error instanceof AiProviderError ? error.code : 'connection_failure';
+            await this.setError(code);
+            return { success: false, error: code, detail: error?.detail || '' };
+        }
+    }
+
+    async pairLocal(token) {
+        await this.init();
+        const clean = typeof token === 'string' ? token.trim() : '';
+        if (!clean || clean.length < 16) return { success: false, error: 'invalid_pairing_token' };
+        try {
+            const caps = await fetchLocalCapabilities({
+                baseUrl: this.settings.localServerUrl,
+                token: clean,
+                fetchImpl: this.fetchImpl
+            });
+            this.localToken = clean;
+            this.localCapabilities = caps;
+            this.localCheckedAt = Date.now();
+            await this.storage.set({ [AI_STORAGE_KEYS.LOCAL_TOKEN]: clean });
+            await this.setError(caps.error || null);
+            this.invalidate();
+            this.onSettingsChanged(this.settings);
+            return { success: true, capabilities: caps };
+        } catch (error) {
+            return { success: false, error: error instanceof AiProviderError ? error.code : 'pairing_failed' };
+        }
+    }
+
+    async updateRubric(rubric) {
+        await this.init();
+        if (!validateRubric(rubric)) {
+            return { success: false, error: 'Invalid rubric definition.' };
+        }
+        const cleaned = {
+            ...rubric,
+            version: Math.max((this.rubric?.version || 1) + 1, rubric.version || 1),
+            common_instructions: rubric.common_instructions.trim(),
+            signals: rubric.signals.map(s => ({
+                id: s.id,
+                label: s.label.trim(),
+                instructions: s.instructions.trim(),
+                positive_examples: (s.positive_examples || []).map(x => String(x).trim()).filter(Boolean).slice(0, 8),
+                negative_examples: (s.negative_examples || []).map(x => String(x).trim()).filter(Boolean).slice(0, 8),
+                enabled: Boolean(s.enabled)
+            }))
+        };
+        if (this.settings.provider === 'local' && this.localToken && this.localCapabilities?.rubric_hash) {
+            try {
+                await updateLocalRubric({
+                    priorFingerprint: this.localCapabilities.rubric_hash,
+                    rubric: cleaned,
+                    baseUrl: this.settings.localServerUrl,
+                    token: this.localToken,
+                    fetchImpl: this.fetchImpl
+                });
+                this.localCapabilities = await fetchLocalCapabilities({
+                    baseUrl: this.settings.localServerUrl,
+                    token: this.localToken,
+                    fetchImpl: this.fetchImpl
+                });
+            } catch (error) {
+                return { success: false, error: error instanceof AiProviderError ? error.code : 'rubric_update_failed' };
+            }
+        }
+        this.rubric = cleaned;
+        await this.storage.set({
+            [AI_STORAGE_KEYS.RUBRIC]: this.rubric,
+            [AI_STORAGE_KEYS.RUBRIC_CUSTOM]: true
+        });
+        this.invalidate();
+        this.onSettingsChanged(this.settings);
+        return { success: true, rubric: JSON.parse(JSON.stringify(this.rubric)) };
+    }
+
+    async resetRubric() {
+        await this.init();
+        const fresh = cloneDefaultRubric();
+        fresh.version = Math.max(DEFAULT_AI_RUBRIC.version, (this.rubric?.version || 1) + 1);
+        this.rubric = fresh;
+        await this.storage.set({
+            [AI_STORAGE_KEYS.RUBRIC]: this.rubric,
+            [AI_STORAGE_KEYS.RUBRIC_CUSTOM]: false
+        });
+        this.invalidate();
+        this.onSettingsChanged(this.settings);
+        return { success: true, rubric: JSON.parse(JSON.stringify(this.rubric)) };
+    }
+
+    isAuthorAllowlisted(author) {
+        if (!author || typeof author !== 'string') return false;
+        const handle = author.replace(/^@+/, '').toLowerCase();
+        if (this.settings.allowlist.includes(handle)) return true;
+        const globalAllowed = this.getGlobalAllowlist();
+        return globalAllowed instanceof Set ? globalAllowed.has(handle) : false;
+    }
+
+    async classify(post, { author = null, priority = true, remainingMs, followingProtected = false, isTest = false } = {}) {
+        await this.init();
+        const started = Date.now();
+        const settings = this.getSettings();
+        const shown = isTest ? false : await aiDb.isShown(postKey(post));
+        const allowlisted = isTest ? false : this.isAuthorAllowlisted(author);
+        const context = { shown, allowlisted, followingProtected };
+
+        if (!isTest && (settings.enabled === false || settings.mode === 'paused' || shown || allowlisted)) {
+            return { decision: preserve() };
+        }
+        if (post.flags?.extraction_incomplete || post.flags?.media_only) {
+            return { decision: decidePost(post, undefined, settings, context) };
+        }
+        if (!isTest && Date.now() < this.blockedUntil) {
+            return { decision: preserve('service_unavailable'), error: this.lastError || 'service_unavailable' };
+        }
+
+        const epoch = this.generation;
+        try {
+            const rubric = this.rubric;
+            const rubricHash = await this.getRubricHash();
+            let configHash = await this.getConfigHash();
+
+            if (settings.provider === 'local') {
+                if (!this.localToken) throw new AiProviderError('not_paired');
+                if (!this.localCapabilities || Date.now() - this.localCheckedAt > 15000) {
+                    this.localCapabilities = await fetchLocalCapabilities({
+                        baseUrl: settings.localServerUrl,
+                        token: this.localToken,
+                        fetchImpl: this.fetchImpl
+                    });
+                    this.localCheckedAt = Date.now();
+                }
+                if (!this.localCapabilities?.ready) {
+                    throw new AiProviderError(this.localCapabilities?.error || 'unavailable');
+                }
+                configHash = this.localCapabilities.config_hash;
+            } else if (!this.apiKey) {
+                throw new AiProviderError('missing_api_key');
+            }
+
+            const cacheKey = [post.input_hash, configHash, rubricHash, post.schema_version, post.extraction_version].join(':');
+            let result = isTest ? null : await aiDb.readScores(cacheKey);
+            const cached = Boolean(result);
+
+            if (!result) {
+                const budget = Math.max(1000, Math.min(remainingMs ?? settings.deadlineMs, settings.deadlineMs) - (Date.now() - started));
+                result = await this.queue.enqueue(cacheKey, priority, budget, async left => {
+                    if (!isTest && (this.settings.mode === 'paused' || this.settings.enabled === false || epoch !== this.generation)) {
+                        throw new AiProviderError('superseded');
+                    }
+                    const runOnce = async ms => settings.provider === 'local'
+                        ? classifyWithLocalServer({
+                            post,
+                            capabilities: this.localCapabilities,
+                            baseUrl: settings.localServerUrl,
+                            token: this.localToken,
+                            deadlineMs: ms,
+                            fetchImpl: this.fetchImpl
+                        })
+                        : classifyWithOpenAI({
+                            post,
+                            rubric,
+                            rubricHash,
+                            configHash,
+                            apiKey: this.apiKey,
+                            model: settings.openaiModel || DEFAULT_OPENAI_MODEL,
+                            deadlineMs: ms,
+                            fetchImpl: this.fetchImpl
+                        });
+
+                    const attemptStart = Date.now();
+                    let scores;
+                    try {
+                        scores = await runOnce(left);
+                    } catch (error) {
+                        const after = left - (Date.now() - attemptStart) - 400;
+                        if (!(error instanceof AiProviderError) || !error.retryable || after < 1000) throw error;
+                        await new Promise(resolve => setTimeout(resolve, 400));
+                        scores = await runOnce(after);
+                    }
+                    if (!isTest) await aiDb.writeScores(cacheKey, scores);
+                    return scores;
+                });
+            }
+
+            if (!isTest && epoch !== this.generation) {
+                return { decision: preserve('superseded') };
+            }
+
+            const latest = this.getSettings();
+            const testSettings = isTest && latest.mode === 'paused' ? { ...latest, mode: 'collapse', enabled: true } : latest;
+            const decision = decidePost(post, result, testSettings, {
+                shown: isTest ? false : await aiDb.isShown(postKey(post)),
+                allowlisted: isTest ? false : this.isAuthorAllowlisted(author),
+                followingProtected
+            });
+
+            if (!isTest) {
+                const baitScores = Object.entries(result?.signals || {})
+                    .filter(([id, val]) => typeof val === 'number' && id !== 'substantive_information' && id !== 'political_topic')
+                    .sort((a, b) => b[1] - a[1]);
+                const topSignal = baitScores[0] || null;
+                await this.recordStats({
+                    processed: 1,
+                    tokensUsed: cached ? 0 : (result?.usage?.total_tokens || 0)
+                });
+                const outerText = (post.text || '').replace(/\r\n?/g, '\n').trim();
+                const quoteText = (post.quote?.text || '').replace(/\r\n?/g, '\n').trim();
+                const rawSnippet = outerText && quoteText
+                    ? `${outerText}\n[Quoted] ${quoteText}`
+                    : (outerText || (quoteText ? `[Quoted] ${quoteText}` : ''));
+                await this.recordEvaluation({
+                    time: Date.now(),
+                    author: author ? String(author).replace(/^@+/, '').toLowerCase() : '',
+                    statusId: post.status_id || '',
+                    url: post.url || '',
+                    snippet: rawSnippet.length > 500 ? `${rawSnippet.slice(0, 499).trimEnd()}…` : rawSnippet,
+                    action: decision.action,
+                    shouldBlockAccount: decision.shouldBlockAccount === true,
+                    reasons: decision.reasons.slice(0, 3),
+                    topSignal: topSignal ? { id: topSignal[0], score: Number(topSignal[1].toFixed(3)) } : null,
+                    substanceScore: typeof result?.signals?.substantive_information === 'number'
+                        ? Number(result.signals.substantive_information.toFixed(3))
+                        : null,
+                    model: result?.model?.id || latest.openaiModel || DEFAULT_OPENAI_MODEL,
+                    ms: Math.round(result?.timing?.inference_ms || (Date.now() - started)),
+                    cached
+                });
+                await this.setError(null);
+                if (latest.collectExamples) {
+                    await this.saveLabeledExample(post, result, null, 7);
+                }
+            }
+            return { result, decision, cached };
+        } catch (error) {
+            if (!isTest && epoch !== this.generation) {
+                return { decision: preserve('superseded') };
+            }
+            const code = error instanceof AiProviderError ? error.code : (error?.message || 'unavailable');
+            if (!isTest) {
+                const backoff = error instanceof AiProviderError && error.retryAfterMs
+                    ? error.retryAfterMs
+                    : (code === 'unauthorized_api_key' || code === 'missing_api_key' ? 60000 : 4000);
+                this.blockedUntil = Date.now() + backoff;
+                await this.setError(code);
+                await this.recordStats({ errors: 1 });
+            }
+            return { decision: preserve(code), error: code };
+        }
+    }
+
+    async getOverride(post) {
+        return { shown: await aiDb.isShown(postKey(post)) };
+    }
+
+    async revealPost(post) {
+        await aiDb.reveal(postKey(post));
+        return { ok: true };
+    }
+
+    async reportPresentation(post, action, blockedAccount = false, endToEndMs) {
+        if (endToEndMs !== undefined) {
+            const existing = await aiDb.getExample(post.input_hash);
+            if (existing && existing.label === null) {
+                await aiDb.saveExample({ ...existing, end_to_end_ms: endToEndMs });
+            }
+        }
+        if (action === 'collapse' && await aiDb.firstCollapse(`${postKey(post)}:${post.input_hash}`)) {
+            await this.recordStats({ filtered: 1, blocked: blockedAccount ? 1 : 0 });
+        }
+        return { ok: true };
+    }
+
+    async saveLabeledExample(post, result, label, days, endToEndMs) {
+        await this.init();
+        if (label === null && await aiDb.getExample(post.input_hash)) return { ok: true };
+        const now = Date.now();
+        await aiDb.saveExample({
+            schema_version: '1',
+            id: post.input_hash,
+            saved_at: new Date(now).toISOString(),
+            expires_at: now + (days ?? this.settings.exampleRetentionDays) * 86400000,
+            post,
+            label,
+            prediction: result ?? null,
+            dataset: 'A',
+            synthetic: false,
+            group_id: post.status_id ? `status:${post.status_id}` : `input:${post.input_hash}`,
+            split: 'unassigned',
+            ...(endToEndMs === undefined ? {} : { end_to_end_ms: endToEndMs })
+        });
+        if (label === 'keep') await aiDb.reveal(postKey(post));
+        return { ok: true };
+    }
+
+    async listExamples() {
+        return { success: true, examples: await aiDb.listExamples() };
+    }
+
+    async exportExamples() {
+        const examples = await aiDb.listExamples();
+        return { success: true, jsonl: examples.map(e => JSON.stringify(e)).join('\n') + '\n' };
+    }
+
+    async deleteExample(id) {
+        await aiDb.deleteExample(id);
+        return { ok: true };
+    }
+
+    async labelExample(id, label) {
+        const all = await aiDb.listExamples();
+        const found = all.find(e => e.id === id);
+        if (!found) return { success: false, error: 'missing_example' };
+        await aiDb.saveExample({ ...found, label });
+        if (label === 'keep') await aiDb.reveal(postKey(found.post));
+        return { ok: true };
+    }
+
+    async clearCache() {
+        this.invalidate();
+        await aiDb.clearScoreCache();
+        this.onSettingsChanged(this.settings);
+        return { ok: true };
+    }
+}

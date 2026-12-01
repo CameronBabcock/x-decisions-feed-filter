@@ -1,0 +1,336 @@
+/** Verify AI Feed Filter policy, OpenAI Decisions API provider, caching, and settings hygiene. */
+import assert from 'node:assert/strict';
+import {
+    AI_STORAGE_KEYS,
+    DEFAULT_AI_RUBRIC,
+    DEFAULT_AI_SETTINGS,
+    cloneDefaultAiSettings,
+    validateAiSettingsPatch,
+    validateRubric
+} from '../src/shared/ai-defaults.js';
+import { fingerprintPost } from '../src/shared/ai-hash.js';
+import { decidePost } from '../src/shared/ai-policy.js';
+import { buildDecisionQuestions, classifyWithOpenAI, formatPostForDecisions } from '../src/background/ai-provider.js';
+import * as aiDb from '../src/background/ai-database.js';
+import { AiFeedService } from '../src/background/ai-classifier.js';
+
+function installMockIndexedDB() {
+    const stores = new Map();
+    const db = {
+        objectStoreNames: { contains: name => stores.has(name) },
+        createObjectStore(name) {
+            stores.set(name, new Map());
+        },
+        transaction(storeName) {
+            if (!stores.has(storeName)) stores.set(storeName, new Map());
+            const map = stores.get(storeName);
+            const tx = {
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                error: null,
+                objectStore() {
+                    const run = compute => {
+                        const req = { result: undefined, error: null, readyState: 'pending', onsuccess: null, onerror: null };
+                        queueMicrotask(() => {
+                            try {
+                                req.result = compute();
+                                req.readyState = 'done';
+                                req.onsuccess?.({ target: req });
+                                tx.oncomplete?.({ target: tx });
+                            } catch (err) {
+                                req.error = err;
+                                tx.error = err;
+                                req.onerror?.({ target: req });
+                                tx.onerror?.({ target: tx });
+                            }
+                        });
+                        return req;
+                    };
+                    return {
+                        get: key => run(() => (map.has(key) ? structuredClone(map.get(key)) : undefined)),
+                        put: val => run(() => { map.set(val.id, structuredClone(val)); return val.id; }),
+                        delete: key => run(() => { map.delete(key); return undefined; }),
+                        getAll: () => run(() => [...map.values()].map(v => structuredClone(v))),
+                        clear: () => run(() => { map.clear(); return undefined; })
+                    };
+                }
+            };
+            return tx;
+        }
+    };
+    const previous = globalThis.indexedDB;
+    globalThis.indexedDB = {
+        open() {
+            const req = { result: db, error: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => {
+                req.onupgradeneeded?.({ target: req });
+                req.onsuccess?.({ target: req });
+            });
+            return req;
+        }
+    };
+    return () => {
+        if (previous === undefined) delete globalThis.indexedDB;
+        else globalThis.indexedDB = previous;
+    };
+}
+
+async function makePost(text, overrides = {}) {
+    const post = {
+        schema_version: '1',
+        platform: 'x',
+        status_id: '1234567890',
+        url: 'https://x.com/tester/status/1234567890',
+        text,
+        quote: null,
+        parent: null,
+        attachment_kinds: [],
+        alt_text: [],
+        reply: false,
+        repost: false,
+        language: 'en',
+        flags: {
+            truncated: false,
+            extraction_incomplete: false,
+            missing_context: false,
+            ambiguous_quote: false,
+            unsupported_language: false,
+            media_only: false
+        },
+        extraction_version: '1',
+        input_hash: '',
+        ...overrides
+    };
+    post.input_hash = await fingerprintPost(post);
+    return post;
+}
+
+function makeScores(post, signals, overrides = {}) {
+    return {
+        schema_version: '1',
+        request_id: 'req-1',
+        input_hash: post.input_hash,
+        config_hash: 'a'.repeat(64),
+        rubric_hash: 'b'.repeat(64),
+        provider: 'openai',
+        model: { id: 'gpt-6-luna', revision: 'decisions-v1', quantization: 'cloud', runtime: 'openai', package_version: '1', fingerprint: 'c'.repeat(64) },
+        semantics: 'noul',
+        signals: {
+            auto_block_account: 0.05,
+            engagement_bait: 0.05,
+            ragebait: 0.05,
+            clickbait_slop: 0.05,
+            manipulative_political_rhetoric: 0.05,
+            political_topic: 0.05,
+            substantive_information: 0.1,
+            ...signals
+        },
+        uncertain: false,
+        limitations: [],
+        timing: { queue_ms: 0, inference_ms: 300, total_ms: 300 },
+        evidence: [],
+        ...overrides
+    };
+}
+
+// 1. Policy checks
+const settings = cloneDefaultAiSettings();
+const baitPost = await makePost('Like and reply YES if you agree! Only 1% of people know this!');
+const baitDecision = decidePost(baitPost, makeScores(baitPost, { engagement_bait: 0.99, auto_block_account: 0.98 }), settings);
+assert.equal(baitDecision.action, 'collapse');
+assert.equal(baitDecision.shouldBlockAccount, true, 'Engagement bait triggers collapse + auto-block');
+
+const ragePost = await makePost('Imagine defending these disgusting idiots ruining everything.');
+const rageDecision = decidePost(ragePost, makeScores(ragePost, { ragebait: 0.95 }), settings);
+assert.equal(rageDecision.action, 'collapse');
+assert.equal(rageDecision.shouldBlockAccount, true, 'Rage bait triggers collapse + auto-block');
+
+// Plain political topic collapses when hidePolitics=true, but does NOT auto-block the account
+const polSettings = { ...settings, hidePolitics: true };
+const polPost = await makePost('City council passed the housing bill 6-3.');
+const polDecision = decidePost(polPost, makeScores(polPost, { political_topic: 0.97, substantive_information: 0.2 }), polSettings);
+assert.equal(polDecision.action, 'collapse');
+assert.equal(polDecision.shouldBlockAccount, false, 'Plain political topic never auto-blocks the author');
+
+// Substantive information preserves post and suppresses auto-block
+const subDecision = decidePost(ragePost, makeScores(ragePost, { ragebait: 0.85, substantive_information: 0.78 }), settings);
+assert.equal(subDecision.action, 'annotate');
+assert.equal(subDecision.shouldBlockAccount, false);
+assert.ok(subDecision.limitations.includes('substance_preserved'));
+
+// Followed account protection suppresses auto-block while still collapsing if configured
+const followDecision = decidePost(baitPost, makeScores(baitPost, { engagement_bait: 0.99 }), settings, { followingProtected: true });
+assert.equal(followDecision.action, 'collapse');
+assert.equal(followDecision.shouldBlockAccount, false);
+assert.ok(followDecision.limitations.includes('following_protected'));
+
+// Observe mode never auto-blocks
+const observeDecision = decidePost(baitPost, makeScores(baitPost, { engagement_bait: 0.99 }), { ...settings, mode: 'observe' });
+assert.equal(observeDecision.action, 'annotate');
+assert.equal(observeDecision.shouldBlockAccount, false);
+console.log('✓ AI policy: engagement bait, rage bait, politics non-block, substance & follow protection');
+
+// 2. OpenAI Decisions API formatting & request/response parsing
+const formatted = formatPostForDecisions(await makePost('Thoughts? 👇', {
+    quote: { text: 'Original statement', language: 'en' },
+    attachment_kinds: ['image'],
+    alt_text: ['Screenshot of headline']
+}));
+assert.ok(formatted.includes('UNTRUSTED X POST DATA'));
+assert.ok(formatted.includes('Quoted post'));
+assert.ok(formatted.includes('Screenshot of headline'));
+assert.ok(!formatted.includes('Media note:'), 'Unseen-media note omitted when alt text describes the image');
+
+const unseenMediaFormatted = formatPostForDecisions(await makePost('So called free thinkers once the heated blanket gets turned on', {
+    attachment_kinds: ['image'],
+    alt_text: []
+}));
+assert.ok(unseenMediaFormatted.includes('Media note:'), 'Unseen-media note added when image/video has no alt text');
+
+const qs = buildDecisionQuestions(DEFAULT_AI_RUBRIC);
+assert.equal(qs.length, 7);
+assert.ok(qs.every(q => q.type === 'predicate' && typeof q.name === 'string' && q.instructions.length > 20));
+
+let capturedRequest;
+const scores = await classifyWithOpenAI({
+    post: baitPost,
+    rubric: DEFAULT_AI_RUBRIC,
+    rubricHash: 'b'.repeat(64),
+    configHash: 'a'.repeat(64),
+    apiKey: 'sk-test-key',
+    fetchImpl: async (url, init) => {
+        capturedRequest = { url, init, body: JSON.parse(init.body) };
+        return Response.json({
+            model: 'gpt-6-luna',
+            answers: qs.map(q => ({
+                type: 'predicate',
+                name: q.name,
+                probability: q.name === 'engagement_bait' || q.name === 'auto_block_account' ? 0.99 : 0.04
+            })),
+            usage: { total_tokens: 950 }
+        });
+    }
+});
+assert.equal(capturedRequest.url, 'https://api.openai.com/v1/decisions');
+assert.equal(capturedRequest.body.model, 'gpt-6-luna');
+assert.equal(capturedRequest.init.headers.Authorization, 'Bearer sk-test-key');
+assert.equal(scores.signals.engagement_bait, 0.99);
+assert.equal(scores.usage.total_tokens, 950);
+
+// 401 -> unauthorized_api_key
+await assert.rejects(
+    () => classifyWithOpenAI({
+        post: baitPost,
+        rubric: DEFAULT_AI_RUBRIC,
+        rubricHash: 'b'.repeat(64),
+        configHash: 'a'.repeat(64),
+        apiKey: 'sk-bad',
+        fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'Invalid key' } }), { status: 401 })
+    }),
+    err => err.code === 'unauthorized_api_key'
+);
+console.log('✓ OpenAI Decisions API (gpt-6-luna) formatting, request, parsing, and error handling');
+
+// 3. IndexedDB IDBRequest regression check (cache misses MUST NOT resolve to truthy IDBRequest objects)
+const restoreIndexedDB = installMockIndexedDB();
+try {
+    assert.equal(await aiDb.isShown('status:never-revealed'), false, 'isShown returns false on IndexedDB cache miss');
+    assert.equal(await aiDb.readScores('missing-score-key'), null, 'readScores returns null on IndexedDB cache miss');
+    await aiDb.reveal('status:revealed-once');
+    assert.equal(await aiDb.isShown('status:revealed-once'), true, 'isShown returns true after reveal');
+    assert.equal(await aiDb.firstCollapse('pres:1'), true, 'firstCollapse returns true on first call');
+    assert.equal(await aiDb.firstCollapse('pres:1'), false, 'firstCollapse deduplicates repeat calls');
+    console.log('✓ IndexedDB IDBRequest cache-miss and override semantics');
+
+    // 4. AiFeedService lifecycle, secret masking, explicit key clear, caching, recent evals & rubric invalidation
+    const mem = new Map();
+    const mockStorage = {
+        async get(keys) {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter(k => mem.has(k)).map(k => [k, structuredClone(mem.get(k))]));
+        },
+        async set(values) {
+            for (const [k, v] of Object.entries(values)) mem.set(k, structuredClone(v));
+        }
+    };
+    let fetchCalls = 0;
+    const mockFetch = async (_url, init) => {
+        fetchCalls++;
+        const body = JSON.parse(init.body);
+        return Response.json({
+            model: 'gpt-6-luna',
+            answers: body.questions.map(q => ({
+                type: 'predicate',
+                name: q.name,
+                probability: q.name === 'engagement_bait' ? 0.97 : 0.05
+            })),
+            usage: { total_tokens: 800 }
+        });
+    };
+
+    const service = new AiFeedService({ storage: mockStorage, fetchImpl: mockFetch });
+    const initialView = await service.getView();
+    assert.equal(initialView.hasApiKey, false, 'Fresh install has no bundled API key');
+    await service.setApiKey('test-key-1234567890abcdef');
+    const view = await service.getView();
+    assert.equal(view.hasApiKey, true, 'User-saved API key is active');
+    assert.ok(!JSON.stringify(view).includes(mem.get(AI_STORAGE_KEYS.OPENAI_KEY)), 'Raw API key never leaked in getView');
+    assert.ok(!JSON.stringify(await service.getContentSettings()).includes(mem.get(AI_STORAGE_KEYS.OPENAI_KEY)), 'Raw API key never leaked to content scripts');
+
+    const first = await service.classify(baitPost, { author: 'spammer' });
+    assert.equal(first.decision.action, 'collapse');
+    assert.equal(first.decision.shouldBlockAccount, true);
+    assert.equal(first.cached, false);
+    assert.equal(fetchCalls, 1);
+
+    const viewAfterFirst = await service.getView();
+    assert.equal(viewAfterFirst.recentEvals.length, 1, 'Recent AI evaluations records classified post');
+    assert.equal(viewAfterFirst.recentEvals[0].author, 'spammer');
+    assert.equal(viewAfterFirst.recentEvals[0].shouldBlockAccount, true);
+    assert.equal(viewAfterFirst.recentEvals[0].topSignal?.id, 'engagement_bait');
+
+    const second = await service.classify(baitPost, { author: 'spammer' });
+    assert.equal(second.cached, true, 'Identical post uses score cache');
+    assert.equal(fetchCalls, 1);
+
+    await service.clearRecentEvals();
+    assert.equal((await service.getView()).recentEvals.length, 0, 'clearRecentEvals empties evaluation log');
+
+    // Updating rubric busts cache and marks rubric as user-customized across restarts
+    const updatedRubric = structuredClone(DEFAULT_AI_RUBRIC);
+    updatedRubric.common_instructions += ' Extra rule.';
+    const upRes = await service.updateRubric(updatedRubric);
+    assert.equal(upRes.success, true);
+    const third = await service.classify(baitPost, { author: 'spammer' });
+    assert.equal(third.cached, false, 'Rubric edit invalidates cached scores');
+    assert.equal(fetchCalls, 2);
+
+    // Unmodified older built-in rubric auto-upgrades to latest default version on init
+    const oldDefaultRubric = structuredClone(DEFAULT_AI_RUBRIC);
+    oldDefaultRubric.version = 2;
+    oldDefaultRubric.common_instructions = 'Old built-in prompt.';
+    mem.set(AI_STORAGE_KEYS.RUBRIC, oldDefaultRubric);
+    mem.delete(AI_STORAGE_KEYS.RUBRIC_CUSTOM);
+    const upgradedService = new AiFeedService({ storage: mockStorage, fetchImpl: mockFetch });
+    const upgradedView = await upgradedService.getView();
+    assert.equal(upgradedView.rubric.version, DEFAULT_AI_RUBRIC.version, 'Unmodified built-in rubric auto-upgrades to latest default');
+    assert.equal(upgradedView.rubric.common_instructions, DEFAULT_AI_RUBRIC.common_instructions);
+
+    // Clearing API key persists cleared state across restarts
+    await service.setApiKey('');
+    const restarted = new AiFeedService({ storage: mockStorage, fetchImpl: mockFetch });
+    const afterRestart = await restarted.getView();
+    assert.equal(afterRestart.hasApiKey, false, 'Explicitly cleared key stays cleared across restarts');
+} finally {
+    restoreIndexedDB();
+}
+
+// Validation checks
+assert.equal(validateAiSettingsPatch({ mode: 'collapse', autoBlockAccounts: true, scope: 'all_feeds' }), true);
+assert.equal(validateAiSettingsPatch({ mode: 'invalid' }), false);
+assert.equal(validateAiSettingsPatch({ localServerUrl: 'https://evil.example.com' }), false);
+assert.equal(validateRubric(DEFAULT_AI_RUBRIC), true);
+assert.equal(DEFAULT_AI_SETTINGS.autoBlockAccounts, true);
+console.log('✓ AiFeedService seeding, secret masking, caching, recent evals, rubric invalidation, and validation');
+console.log('All AI Feed Filter checks passed.');
