@@ -254,10 +254,10 @@ async function handleMessage(message, _sender) {
                 return await aiFeedService.saveSettings(payload?.patch ?? payload);
 
             case MESSAGE_TYPES.AI_SET_API_KEY:
-                return await aiFeedService.setApiKey(payload?.apiKey ?? '');
+                return await aiFeedService.setApiKey(payload?.apiKey ?? '', payload?.provider);
 
             case MESSAGE_TYPES.AI_TEST_CONNECTION:
-                return await aiFeedService.testConnection(payload?.apiKey);
+                return await aiFeedService.testConnection(payload?.apiKey, payload?.provider);
 
             case MESSAGE_TYPES.AI_PAIR_LOCAL:
                 return await aiFeedService.pairLocal(payload?.token);

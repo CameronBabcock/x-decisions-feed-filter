@@ -1,4 +1,4 @@
-/** Verify AI Feed Filter policy, OpenAI Decisions API provider, caching, and settings hygiene. */
+/** Verify AI Feed Filter policy, OpenAI & Gemini Decisions API providers, caching, and settings hygiene. */
 import assert from 'node:assert/strict';
 import {
     AI_STORAGE_KEYS,
@@ -10,7 +10,15 @@ import {
 } from '../src/shared/ai-defaults.js';
 import { fingerprintPost } from '../src/shared/ai-hash.js';
 import { decidePost } from '../src/shared/ai-policy.js';
-import { buildDecisionQuestions, classifyWithOpenAI, formatPostForDecisions } from '../src/background/ai-provider.js';
+import {
+    GEMINI_DECISIONS_URL,
+    buildDecisionQuestions,
+    buildGeminiDecisionInput,
+    buildGeminiDecisionQuestions,
+    classifyWithGemini,
+    classifyWithOpenAI,
+    formatPostForDecisions
+} from '../src/background/ai-provider.js';
 import * as aiDb from '../src/background/ai-database.js';
 import { AiFeedService } from '../src/background/ai-classifier.js';
 
@@ -179,7 +187,31 @@ assert.ok(followDecision.limitations.includes('following_protected'));
 const observeDecision = decidePost(baitPost, makeScores(baitPost, { engagement_bait: 0.99 }), { ...settings, mode: 'observe' });
 assert.equal(observeDecision.action, 'annotate');
 assert.equal(observeDecision.shouldBlockAccount, false);
-console.log('✓ AI policy: engagement bait, rage bait, politics non-block, substance & follow protection');
+
+// Media-only posts are skipped for text-only providers, but evaluated when multimodal=true
+const imageOnlyPost = await makePost('', {
+    attachment_kinds: ['image'],
+    image_urls: ['https://pbs.twimg.com/media/AbCdEfGhI?format=jpg&name=small'],
+    flags: {
+        truncated: false,
+        extraction_incomplete: false,
+        missing_context: false,
+        ambiguous_quote: false,
+        unsupported_language: false,
+        media_only: true
+    }
+});
+const textOnlyMediaDecision = decidePost(imageOnlyPost, makeScores(imageOnlyPost, { engagement_bait: 0.95 }), settings);
+assert.equal(textOnlyMediaDecision.action, 'show', 'Text-only provider skips media-only posts');
+assert.ok(textOnlyMediaDecision.limitations.includes('media_only'));
+const multimodalMediaDecision = decidePost(
+    imageOnlyPost,
+    makeScores(imageOnlyPost, { engagement_bait: 0.95 }, { provider: 'gemini', multimodal: true }),
+    settings
+);
+assert.equal(multimodalMediaDecision.action, 'collapse', 'Multimodal Gemini evaluates media-only image posts');
+assert.equal(multimodalMediaDecision.shouldBlockAccount, true);
+console.log('✓ AI policy: engagement bait, rage bait, AI slop, politics non-block, substance, follow & multimodal media_only');
 
 // 2. OpenAI Decisions API formatting & request/response parsing
 const formatted = formatPostForDecisions(await makePost('Thoughts? 👇', {
@@ -241,6 +273,100 @@ await assert.rejects(
     err => err.code === 'unauthorized_api_key'
 );
 console.log('✓ OpenAI Decisions API (gpt-6-luna) formatting, request, parsing, and error handling');
+
+// 2b. Google Gemini Decisions API (gemini-decision-1) multimodal formatting, fallback, and error handling
+const geminiQs = buildGeminiDecisionQuestions(DEFAULT_AI_RUBRIC);
+assert.equal(Object.keys(geminiQs).length, 8);
+assert.ok(Object.values(geminiQs).every(q => q.type === 'noul' && typeof q.instructions === 'string' && q.instructions.length > 20));
+
+const textBuilt = buildGeminiDecisionInput(baitPost, { includeImages: true });
+assert.equal(textBuilt.usedImages, false);
+assert.equal(typeof textBuilt.input, 'string');
+
+const unsafeAndSafePost = await makePost('Look at this!', {
+    attachment_kinds: ['image'],
+    image_urls: [
+        'https://evil.example.com/secret.png',
+        'https://pbs.twimg.com/media/TestPhoto123?format=png&name=small'
+    ]
+});
+const multimodalBuilt = buildGeminiDecisionInput(unsafeAndSafePost, { includeImages: true });
+assert.equal(multimodalBuilt.usedImages, true);
+assert.ok(Array.isArray(multimodalBuilt.input));
+assert.equal(multimodalBuilt.input.length, 2, 'Only safe pbs.twimg.com/media URLs are forwarded');
+assert.equal(multimodalBuilt.input[0].type, 'text');
+assert.ok(multimodalBuilt.input[0].text.includes('image attachment(s) are included'));
+assert.equal(multimodalBuilt.input[1].type, 'image');
+assert.equal(multimodalBuilt.input[1].mime_type, 'image/png');
+assert.equal(multimodalBuilt.input[1].resolution, 'low');
+
+const disabledImgBuilt = buildGeminiDecisionInput(unsafeAndSafePost, { includeImages: false });
+assert.equal(disabledImgBuilt.usedImages, false);
+assert.equal(typeof disabledImgBuilt.input, 'string');
+
+let geminiReq;
+const geminiScores = await classifyWithGemini({
+    post: unsafeAndSafePost,
+    rubric: DEFAULT_AI_RUBRIC,
+    rubricHash: 'b'.repeat(64),
+    configHash: 'a'.repeat(64),
+    apiKey: 'test-gemini-key-123456',
+    fetchImpl: async (url, init) => {
+        geminiReq = { url, init, body: JSON.parse(init.body) };
+        const answers = Object.fromEntries(
+            Object.keys(geminiQs).map(id => [
+                id,
+                { type: 'noul', noul: id === 'engagement_bait' ? 0.96 : 0.03, confidence: 0.96 }
+            ])
+        );
+        return Response.json({ answers, usage: { total_tokens: 610 } });
+    }
+});
+assert.equal(geminiReq.url, GEMINI_DECISIONS_URL);
+assert.equal(geminiReq.init.headers['x-goog-api-key'], 'test-gemini-key-123456');
+assert.equal(geminiReq.body.model, 'gemini-decision-1');
+assert.ok(Array.isArray(geminiReq.body.input), 'Multimodal input array sent to Gemini');
+assert.equal(geminiScores.provider, 'gemini');
+assert.equal(geminiScores.multimodal, true);
+assert.equal(geminiScores.signals.engagement_bait, 0.96);
+assert.equal(geminiScores.usage.total_tokens, 610);
+
+// Multimodal image fetch failure (400) automatically retries text-only when text exists
+let fallbackCalls = 0;
+const fallbackScores = await classifyWithGemini({
+    post: unsafeAndSafePost,
+    rubric: DEFAULT_AI_RUBRIC,
+    rubricHash: 'b'.repeat(64),
+    configHash: 'a'.repeat(64),
+    apiKey: 'test-gemini-key-123456',
+    fetchImpl: async (_url, init) => {
+        fallbackCalls++;
+        const body = JSON.parse(init.body);
+        if (Array.isArray(body.input)) {
+            return new Response(JSON.stringify({ error: { message: 'Unable to fetch remote image URI' } }), { status: 400 });
+        }
+        const answers = Object.fromEntries(
+            Object.keys(geminiQs).map(id => [id, { type: 'noul', noul: 0.04, confidence: 0.96 }])
+        );
+        return Response.json({ answers, usage: { total_tokens: 320 } });
+    }
+});
+assert.equal(fallbackCalls, 2, 'Retries text-only after external image URI rejection');
+assert.equal(fallbackScores.multimodal, false);
+
+// Invalid Gemini API key (400 with API key message) -> unauthorized_api_key
+await assert.rejects(
+    () => classifyWithGemini({
+        post: baitPost,
+        rubric: DEFAULT_AI_RUBRIC,
+        rubricHash: 'b'.repeat(64),
+        configHash: 'a'.repeat(64),
+        apiKey: 'test-gemini-bad-key',
+        fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }), { status: 400 })
+    }),
+    err => err.code === 'unauthorized_api_key'
+);
+console.log('✓ Google Gemini Decisions API (gemini-decision-1) multimodal, fallback, parsing, and auth error handling');
 
 // 3. IndexedDB IDBRequest regression check (cache misses MUST NOT resolve to truthy IDBRequest objects)
 const restoreIndexedDB = installMockIndexedDB();
@@ -338,19 +464,66 @@ try {
     assert.ok(migratedView.settings.categories.includes('ai_generated_slop'), 'Migration adds ai_generated_slop category');
 
     // Clearing API key persists cleared state across restarts
-    await service.setApiKey('');
+    await service.setApiKey('', 'openai');
     const restarted = new AiFeedService({ storage: mockStorage, fetchImpl: mockFetch });
     const afterRestart = await restarted.getView();
     assert.equal(afterRestart.hasApiKey, false, 'Explicitly cleared key stays cleared across restarts');
+
+    // Gemini provider lifecycle: separate key storage, masking, multimodal media-only classification, and testConnection
+    let geminiCalls = 0;
+    const geminiMockFetch = async (url, init) => {
+        assert.equal(url, GEMINI_DECISIONS_URL);
+        geminiCalls++;
+        const body = JSON.parse(init.body);
+        const answers = Object.fromEntries(
+            Object.keys(body.questions).map(id => [
+                id,
+                { type: 'noul', noul: id === 'engagement_bait' ? 0.94 : 0.04, confidence: 0.94 }
+            ])
+        );
+        return Response.json({ answers, usage: { total_tokens: 450 } });
+    };
+    const geminiService = new AiFeedService({ storage: mockStorage, fetchImpl: geminiMockFetch });
+    const switchRes = await geminiService.saveSettings({ provider: 'gemini', geminiModel: 'gemini-decision-1', geminiIncludeImages: true });
+    assert.equal(switchRes.success, true);
+    const keyRes = await geminiService.setApiKey('test-gemini-key-0123456789abcdef', 'gemini');
+    assert.equal(keyRes.success, true);
+    assert.equal(keyRes.hasGeminiApiKey, true);
+
+    const gView = await geminiService.getView();
+    assert.equal(gView.hasGeminiApiKey, true);
+    assert.equal(gView.capabilities.provider, 'gemini');
+    assert.equal(gView.capabilities.ready, true);
+    assert.ok(!JSON.stringify(gView).includes(mem.get(AI_STORAGE_KEYS.GEMINI_KEY)), 'Raw Gemini API key never leaked in getView');
+    assert.ok(!JSON.stringify(await geminiService.getContentSettings()).includes(mem.get(AI_STORAGE_KEYS.GEMINI_KEY)), 'Raw Gemini API key never leaked to content scripts');
+
+    const imgClassification = await geminiService.classify(imageOnlyPost, { author: 'meme_baiter' });
+    assert.equal(imgClassification.decision.action, 'collapse');
+    assert.equal(imgClassification.decision.shouldBlockAccount, true);
+    assert.equal(imgClassification.result.multimodal, true);
+    assert.equal(geminiCalls, 1);
+
+    const evalAfterGemini = (await geminiService.getView()).recentEvals[0];
+    assert.equal(evalAfterGemini.model, 'gemini-decision-1');
+    assert.equal(evalAfterGemini.multimodal, true);
+    assert.equal(evalAfterGemini.snippet, '[Image post]');
+
+    const connRes = await geminiService.testConnection(undefined, 'gemini');
+    assert.equal(connRes.success, true);
+    assert.equal(connRes.provider, 'gemini');
+    assert.equal(connRes.model, 'gemini-decision-1');
 } finally {
     restoreIndexedDB();
 }
 
 // Validation checks
 assert.equal(validateAiSettingsPatch({ mode: 'collapse', autoBlockAccounts: true, scope: 'all_feeds' }), true);
+assert.equal(validateAiSettingsPatch({ provider: 'gemini', geminiModel: 'gemini-decision-1', geminiIncludeImages: false }), true);
+assert.equal(validateAiSettingsPatch({ geminiModel: 'bad model with spaces' }), false);
+assert.equal(validateAiSettingsPatch({ geminiIncludeImages: 'yes' }), false);
 assert.equal(validateAiSettingsPatch({ mode: 'invalid' }), false);
 assert.equal(validateAiSettingsPatch({ localServerUrl: 'https://evil.example.com' }), false);
 assert.equal(validateRubric(DEFAULT_AI_RUBRIC), true);
 assert.equal(DEFAULT_AI_SETTINGS.autoBlockAccounts, true);
-console.log('✓ AiFeedService seeding, secret masking, caching, recent evals, rubric invalidation, and validation');
+console.log('✓ AiFeedService OpenAI + Gemini lifecycle, secret masking, caching, recent evals, rubric invalidation, and validation');
 console.log('All AI Feed Filter checks passed.');

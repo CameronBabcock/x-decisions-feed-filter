@@ -1,13 +1,15 @@
 /**
  * AI Feed Filter background controller & classifier.
- * Coordinates OpenAI Decisions API (`gpt-6-luna`) + optional local companion server,
- * priority concurrency queue, score caching, stats, and saved examples.
+ * Coordinates OpenAI Decisions API (`gpt-6-luna`), Google Gemini Decisions API
+ * (`gemini-decision-1`, multimodal), and optional local companion server,
+ * with priority concurrency queue, score caching, stats, and saved examples.
  */
 import browserAPI from '../shared/browser-api.js';
 import {
     AI_STORAGE_KEYS,
     DEFAULT_AI_RUBRIC,
     DEFAULT_AI_SETTINGS,
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_OPENAI_MODEL,
     EMPTY_AI_STATS,
     cloneDefaultAiSettings,
@@ -20,9 +22,11 @@ import { sha256Hex, postKey } from '../shared/ai-hash.js';
 import { decidePost, preserve } from '../shared/ai-policy.js';
 import {
     AiProviderError,
+    classifyWithGemini,
     classifyWithLocalServer,
     classifyWithOpenAI,
     fetchLocalCapabilities,
+    testGeminiConnection,
     testOpenAIConnection,
     updateLocalRubric
 } from './ai-provider.js';
@@ -131,6 +135,7 @@ export class AiFeedService {
         this.stats = { ...EMPTY_AI_STATS };
         this.recentEvals = [];
         this.apiKey = '';
+        this.geminiApiKey = '';
         this.localToken = '';
         this.lastError = null;
         this.localCapabilities = null;
@@ -202,7 +207,12 @@ export class AiFeedService {
                     this.apiKey = storedKey.trim();
                 }
 
-                this.queue.setConcurrency(this.settings.provider === 'openai' ? 4 : 1);
+                const storedGeminiKey = data[AI_STORAGE_KEYS.GEMINI_KEY];
+                if (typeof storedGeminiKey === 'string' && storedGeminiKey.trim()) {
+                    this.geminiApiKey = storedGeminiKey.trim();
+                }
+
+                this.queue.setConcurrency(this.settings.provider === 'local' ? 1 : 4);
                 this.initialized = true;
                 void Promise.allSettled([
                     aiDb.pruneStore('scores', 5000),
@@ -236,6 +246,14 @@ export class AiFeedService {
             return this.localCapabilities.config_hash;
         }
         const rubricHash = await this.getRubricHash();
+        if (this.settings.provider === 'gemini') {
+            return sha256Hex({
+                provider: 'gemini',
+                model: this.settings.geminiModel || DEFAULT_GEMINI_MODEL,
+                includeImages: this.settings.geminiIncludeImages !== false,
+                rubricHash
+            });
+        }
         return sha256Hex({
             provider: this.settings.provider,
             model: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
@@ -250,6 +268,34 @@ export class AiFeedService {
         }
         const rubricHash = await this.getRubricHash();
         const configHash = await this.getConfigHash();
+        if (this.settings.provider === 'gemini') {
+            const modelId = this.settings.geminiModel || DEFAULT_GEMINI_MODEL;
+            const ready = Boolean(this.geminiApiKey);
+            return {
+                schema_version: '1',
+                ready,
+                provider: 'gemini',
+                multimodal: this.settings.geminiIncludeImages !== false,
+                semantics: 'noul',
+                model: {
+                    id: modelId,
+                    revision: 'decisions-v1beta',
+                    quantization: 'cloud',
+                    runtime: 'Google Gemini Decisions API',
+                    package_version: '1',
+                    fingerprint: await sha256Hex({
+                        provider: 'gemini',
+                        model: modelId,
+                        includeImages: this.settings.geminiIncludeImages !== false
+                    })
+                },
+                rubric: this.rubric,
+                rubric_hash: rubricHash,
+                config_hash: configHash,
+                limits: { max_body_bytes: 65536, max_prompt_tokens: 16000, max_queue: 48 },
+                error: ready ? this.lastError : 'missing_api_key'
+            };
+        }
         const modelId = this.settings.openaiModel || DEFAULT_OPENAI_MODEL;
         const ready = Boolean(this.apiKey);
         return {
@@ -328,18 +374,25 @@ export class AiFeedService {
             lastError: this.lastError,
             hasApiKey: Boolean(this.apiKey),
             maskedApiKey: maskApiKey(this.apiKey),
+            hasGeminiApiKey: Boolean(this.geminiApiKey),
+            maskedGeminiApiKey: maskApiKey(this.geminiApiKey),
             localPaired: Boolean(this.localToken)
         };
     }
 
     async getContentSettings() {
         await this.init();
+        const ready = this.settings.provider === 'gemini'
+            ? Boolean(this.geminiApiKey)
+            : this.settings.provider === 'openai'
+                ? Boolean(this.apiKey)
+                : Boolean(this.localToken);
         return {
             success: true,
             settings: { ...this.settings },
             rubric: JSON.parse(JSON.stringify(this.rubric)),
             config_hash: await this.getConfigHash(),
-            ready: this.settings.provider === 'openai' ? Boolean(this.apiKey) : Boolean(this.localToken)
+            ready
         };
     }
 
@@ -352,37 +405,64 @@ export class AiFeedService {
         if ('allowlist' in cleaned) cleaned.allowlist = normalizeAllowlist(cleaned.allowlist);
         const providerChanged = cleaned.provider && cleaned.provider !== this.settings.provider;
         this.settings = { ...this.settings, ...cleaned, version: DEFAULT_AI_SETTINGS.version };
-        this.queue.setConcurrency(this.settings.provider === 'openai' ? 4 : 1);
+        this.queue.setConcurrency(this.settings.provider === 'local' ? 1 : 4);
         if (cleaned.mode === 'paused' || cleaned.enabled === false || providerChanged) {
             this.invalidate();
+        }
+        if (providerChanged) {
+            await this.setError(null);
         }
         await this.storage.set({ [AI_STORAGE_KEYS.SETTINGS]: this.settings });
         this.onSettingsChanged(this.settings);
         return { success: true, settings: { ...this.settings } };
     }
 
-    async setApiKey(rawKey) {
+    async setApiKey(rawKey, provider = 'openai') {
         await this.init();
+        const target = provider === 'gemini' ? 'gemini' : 'openai';
         const cleaned = typeof rawKey === 'string' ? rawKey.trim() : '';
-        this.apiKey = cleaned;
         this.blockedUntil = 0;
+
+        if (target === 'gemini') {
+            this.geminiApiKey = cleaned;
+            await this.storage.set({
+                [AI_STORAGE_KEYS.GEMINI_KEY]: cleaned
+            });
+            if (this.settings.provider === 'gemini') {
+                await this.setError(cleaned ? null : 'missing_api_key');
+            }
+            this.invalidate();
+            this.onSettingsChanged(this.settings);
+            return {
+                success: true,
+                provider: 'gemini',
+                hasGeminiApiKey: Boolean(this.geminiApiKey),
+                maskedGeminiApiKey: maskApiKey(this.geminiApiKey)
+            };
+        }
+
+        this.apiKey = cleaned;
         await this.storage.set({
             [AI_STORAGE_KEYS.OPENAI_KEY]: cleaned,
             [AI_STORAGE_KEYS.OPENAI_KEY_CLEARED]: !cleaned
         });
-        await this.setError(cleaned ? null : 'missing_api_key');
+        if (this.settings.provider === 'openai') {
+            await this.setError(cleaned ? null : 'missing_api_key');
+        }
         this.invalidate();
         this.onSettingsChanged(this.settings);
         return {
             success: true,
+            provider: 'openai',
             hasApiKey: Boolean(this.apiKey),
             maskedApiKey: maskApiKey(this.apiKey)
         };
     }
 
-    async testConnection(candidateKey) {
+    async testConnection(candidateKey, provider) {
         await this.init();
-        if (this.settings.provider === 'local') {
+        const target = provider || this.settings.provider;
+        if (target === 'local') {
             try {
                 const caps = await fetchLocalCapabilities({
                     baseUrl: this.settings.localServerUrl,
@@ -399,6 +479,22 @@ export class AiFeedService {
                 return { success: false, error: code, detail: error?.detail || '' };
             }
         }
+        if (target === 'gemini') {
+            const keyToTest = typeof candidateKey === 'string' && candidateKey.trim() ? candidateKey.trim() : this.geminiApiKey;
+            try {
+                const result = await testGeminiConnection({
+                    apiKey: keyToTest,
+                    model: this.settings.geminiModel || DEFAULT_GEMINI_MODEL,
+                    fetchImpl: this.fetchImpl
+                });
+                if (this.settings.provider === 'gemini') await this.setError(null);
+                return { success: true, provider: 'gemini', ...result };
+            } catch (error) {
+                const code = error instanceof AiProviderError ? error.code : 'connection_failure';
+                if (this.settings.provider === 'gemini') await this.setError(code);
+                return { success: false, error: code, detail: error?.detail || '' };
+            }
+        }
         const keyToTest = typeof candidateKey === 'string' && candidateKey.trim() ? candidateKey.trim() : this.apiKey;
         try {
             const result = await testOpenAIConnection({
@@ -406,11 +502,11 @@ export class AiFeedService {
                 model: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
                 fetchImpl: this.fetchImpl
             });
-            await this.setError(null);
+            if (this.settings.provider === 'openai') await this.setError(null);
             return { success: true, provider: 'openai', ...result };
         } catch (error) {
             const code = error instanceof AiProviderError ? error.code : 'connection_failure';
-            await this.setError(code);
+            if (this.settings.provider === 'openai') await this.setError(code);
             return { success: false, error: code, detail: error?.detail || '' };
         }
     }
@@ -517,7 +613,11 @@ export class AiFeedService {
         if (!isTest && (settings.enabled === false || settings.mode === 'paused' || shown || allowlisted)) {
             return { decision: preserve() };
         }
-        if (post.flags?.extraction_incomplete || post.flags?.media_only) {
+        const canInspectMediaOnly = settings.provider === 'gemini' &&
+            settings.geminiIncludeImages !== false &&
+            Array.isArray(post.image_urls) &&
+            post.image_urls.length > 0;
+        if (post.flags?.extraction_incomplete || (post.flags?.media_only && !canInspectMediaOnly)) {
             return { decision: decidePost(post, undefined, settings, context) };
         }
         if (!isTest && Date.now() < this.blockedUntil) {
@@ -544,6 +644,8 @@ export class AiFeedService {
                     throw new AiProviderError(this.localCapabilities?.error || 'unavailable');
                 }
                 configHash = this.localCapabilities.config_hash;
+            } else if (settings.provider === 'gemini') {
+                if (!this.geminiApiKey) throw new AiProviderError('missing_api_key');
             } else if (!this.apiKey) {
                 throw new AiProviderError('missing_api_key');
             }
@@ -558,16 +660,31 @@ export class AiFeedService {
                     if (!isTest && (this.settings.mode === 'paused' || this.settings.enabled === false || epoch !== this.generation)) {
                         throw new AiProviderError('superseded');
                     }
-                    const runOnce = async ms => settings.provider === 'local'
-                        ? classifyWithLocalServer({
-                            post,
-                            capabilities: this.localCapabilities,
-                            baseUrl: settings.localServerUrl,
-                            token: this.localToken,
-                            deadlineMs: ms,
-                            fetchImpl: this.fetchImpl
-                        })
-                        : classifyWithOpenAI({
+                    const runOnce = async ms => {
+                        if (settings.provider === 'local') {
+                            return classifyWithLocalServer({
+                                post,
+                                capabilities: this.localCapabilities,
+                                baseUrl: settings.localServerUrl,
+                                token: this.localToken,
+                                deadlineMs: ms,
+                                fetchImpl: this.fetchImpl
+                            });
+                        }
+                        if (settings.provider === 'gemini') {
+                            return classifyWithGemini({
+                                post,
+                                rubric,
+                                rubricHash,
+                                configHash,
+                                apiKey: this.geminiApiKey,
+                                model: settings.geminiModel || DEFAULT_GEMINI_MODEL,
+                                includeImages: settings.geminiIncludeImages !== false,
+                                deadlineMs: ms,
+                                fetchImpl: this.fetchImpl
+                            });
+                        }
+                        return classifyWithOpenAI({
                             post,
                             rubric,
                             rubricHash,
@@ -577,6 +694,7 @@ export class AiFeedService {
                             deadlineMs: ms,
                             fetchImpl: this.fetchImpl
                         });
+                    };
 
                     const attemptStart = Date.now();
                     let scores;
@@ -618,7 +736,10 @@ export class AiFeedService {
                 const quoteText = (post.quote?.text || '').replace(/\r\n?/g, '\n').trim();
                 const rawSnippet = outerText && quoteText
                     ? `${outerText}\n[Quoted] ${quoteText}`
-                    : (outerText || (quoteText ? `[Quoted] ${quoteText}` : ''));
+                    : (outerText || (quoteText ? `[Quoted] ${quoteText}` : (result?.multimodal ? '[Image post]' : '')));
+                const fallbackModel = latest.provider === 'gemini'
+                    ? (latest.geminiModel || DEFAULT_GEMINI_MODEL)
+                    : (latest.openaiModel || DEFAULT_OPENAI_MODEL);
                 await this.recordEvaluation({
                     time: Date.now(),
                     author: author ? String(author).replace(/^@+/, '').toLowerCase() : '',
@@ -632,7 +753,8 @@ export class AiFeedService {
                     substanceScore: typeof result?.signals?.substantive_information === 'number'
                         ? Number(result.signals.substantive_information.toFixed(3))
                         : null,
-                    model: result?.model?.id || latest.openaiModel || DEFAULT_OPENAI_MODEL,
+                    model: result?.model?.id || fallbackModel,
+                    multimodal: result?.multimodal === true,
                     ms: Math.round(result?.timing?.inference_ms || (Date.now() - started)),
                     cached
                 });

@@ -1,8 +1,9 @@
 /**
  * AI Feed Filter Content Controller.
- * Classifies rendered X posts via background OpenAI Decisions API (`gpt-6-luna`),
- * renders Graphite-themed Show/Why/Block/Label controls, and hands off confirmed
- * engagement-bait / rage-bait accounts to the shared X Auto-Block controller.
+ * Classifies rendered X posts via background OpenAI (`gpt-6-luna`) or Google Gemini
+ * (`gemini-decision-1`, multimodal) Decisions APIs, renders Graphite-themed
+ * Show/Why/Block/Label controls, and hands off confirmed bait/slop accounts to the
+ * shared X Auto-Block controller.
  */
 import { MESSAGE_TYPES, observedAccountId } from '../shared/constants.js';
 import { AI_SIGNAL_LABELS } from '../shared/ai-defaults.js';
@@ -196,7 +197,12 @@ export class AiFeedController {
         await this.refreshSettings(false);
         if (this.active()) {
             this.discover(this.doc.body);
-            console.log(`🤖 AI Feed Filter active (mode=${this.settings?.mode}, provider=${this.settings?.provider}, model=${this.settings?.openaiModel})`);
+            const activeModel = this.settings?.provider === 'gemini'
+                ? this.settings?.geminiModel
+                : this.settings?.provider === 'openai'
+                    ? this.settings?.openaiModel
+                    : 'local';
+            console.log(`🤖 AI Feed Filter active (mode=${this.settings?.mode}, provider=${this.settings?.provider}, model=${activeModel})`);
         }
     }
 
@@ -242,7 +248,7 @@ export class AiFeedController {
                     this.settings = response.settings;
                     this.rubric = response.rubric ?? this.rubric;
                     this.configHash = nextConfig ?? this.configHash;
-                    this.maxConcurrent = this.settings.provider === 'openai' ? 4 : 1;
+                    this.maxConcurrent = this.settings.provider === 'local' ? 1 : 4;
                     this.initial = false;
                     this.settingsPending = false;
                     if (!this.started) continue;
@@ -571,7 +577,8 @@ export class AiFeedController {
                     console.warn('🤖 AI Feed Filter error:', answer.error);
                 }
                 if (answer.error === 'missing_api_key' || answer.error === 'unauthorized_api_key') {
-                    this.showNotice('AI Feed Filter: Check your OpenAI API key in extension Settings.');
+                    const providerName = this.settings?.provider === 'gemini' ? 'Gemini' : 'OpenAI';
+                    this.showNotice(`AI Feed Filter: Check your ${providerName} API key in extension Settings.`);
                 }
                 return;
             }
@@ -773,11 +780,12 @@ export class AiFeedController {
         whyBtn.setAttribute('aria-expanded', 'false');
 
         const metaLine = this.doc.createElement('p');
-        const modelLabel = answer.result?.model?.id || 'gpt-6-luna';
+        const modelLabel = answer.result?.model?.id || (this.settings?.provider === 'gemini' ? 'gemini-decision-1' : 'gpt-6-luna');
         const ms = Number.isFinite(answer.result?.timing?.inference_ms)
             ? `${Math.round(answer.result.timing.inference_ms)} ms`
             : '';
-        metaLine.textContent = `Model: ${modelLabel}${ms ? ` · ${ms}` : ''}${answer.cached ? ' · cached' : ''}`;
+        const multimodalTag = answer.result?.multimodal ? ' · multimodal' : '';
+        metaLine.textContent = `Model: ${modelLabel}${multimodalTag}${ms ? ` · ${ms}` : ''}${answer.cached ? ' · cached' : ''}`;
         why.append(metaLine);
 
         if (answer.decision.limitations?.length) {

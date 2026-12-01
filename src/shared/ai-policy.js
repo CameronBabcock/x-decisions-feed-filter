@@ -22,7 +22,7 @@ export function decidePost(post, scores, settings, context = {}) {
     }
     const blockingFlags = [];
     if (post.flags?.extraction_incomplete) blockingFlags.push('extraction_incomplete');
-    if (post.flags?.media_only) blockingFlags.push('media_only');
+    if (post.flags?.media_only && !scores?.multimodal) blockingFlags.push('media_only');
     if (blockingFlags.length) {
         return { ...preserve(), limitations: blockingFlags };
     }

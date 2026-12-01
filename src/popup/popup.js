@@ -342,7 +342,9 @@ function renderAiCard() {
 
     if (badge) {
         if (s.provider === 'openai') {
-            badge.textContent = ready ? `${s.openaiModel || 'gpt-6-luna'} ready` : 'API key needed';
+            badge.textContent = ready ? `${s.openaiModel || 'gpt-6-luna'} ready` : 'OpenAI key needed';
+        } else if (s.provider === 'gemini') {
+            badge.textContent = ready ? `${s.geminiModel || 'gemini-decision-1'} ready` : 'Gemini key needed';
         } else {
             badge.textContent = ready ? 'Local server ready' : 'Local not paired';
         }

@@ -129,6 +129,36 @@ function readAuthor(article, roots, identity = null) {
     return null;
 }
 
+function normalizeTweetImageUrl(rawSrc) {
+    if (!rawSrc || typeof rawSrc !== 'string') return null;
+    try {
+        const u = new URL(rawSrc);
+        if (u.protocol !== 'https:' || u.hostname !== 'pbs.twimg.com') return null;
+        if (!u.pathname.startsWith('/media/')) return null;
+        u.searchParams.set('name', 'small');
+        if (!u.searchParams.get('format') && !/\.(?:jpe?g|png|webp|gif)$/i.test(u.pathname)) {
+            u.searchParams.set('format', 'jpg');
+        }
+        return u.href;
+    } catch {
+        return null;
+    }
+}
+
+function readImageUrls(article, roots) {
+    const seen = new Set();
+    const urls = [];
+    for (const img of outsideQuote(article, `${AI_SELECTORS.photo} img[src]`, roots)) {
+        const normalized = normalizeTweetImageUrl(img.getAttribute('src') || img.src);
+        if (normalized && !seen.has(normalized)) {
+            seen.add(normalized);
+            urls.push(normalized);
+            if (urls.length >= 2) break;
+        }
+    }
+    return urls;
+}
+
 function readMedia(article, roots) {
     const photos = outsideQuote(article, AI_SELECTORS.photo, roots);
     const hasGif = photos.some(el => Boolean(el.querySelector('video')) || textOf(el) === 'GIF');
@@ -168,6 +198,8 @@ export async function extractTweetForAi(article) {
         .map(el => normalizeText(el.alt))
         .filter(text => text && text.toLowerCase() !== 'image');
 
+    const image_urls = readImageUrls(article, roots);
+
     const contextStr = outsideQuote(article, AI_SELECTORS.context, roots).map(textOf).join(' ');
     const reply = /^Replying to\b/i.test(contextStr) || outsideQuote(article, 'span,div', roots).some(el =>
         !el.children.length && !el.closest?.(`${AI_SELECTORS.text}, ${AI_SELECTORS.author}, ${AI_SELECTORS.photo}`) &&
@@ -204,6 +236,7 @@ export async function extractTweetForAi(article) {
         parent: null,
         attachment_kinds,
         alt_text,
+        ...(image_urls.length ? { image_urls } : {}),
         reply,
         repost,
         language: lang,

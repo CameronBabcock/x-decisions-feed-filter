@@ -20,11 +20,18 @@ function titleFor(id) {
     return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
-function formatError(code, detail = '') {
+function providerDisplayName(provider) {
+    if (provider === 'gemini') return 'Google Gemini';
+    if (provider === 'local') return 'Local Python server';
+    return 'OpenAI';
+}
+
+function formatError(code, detail = '', provider = 'openai') {
+    const name = providerDisplayName(provider);
     const map = {
-        missing_api_key: 'No OpenAI API key configured. Paste a key and click Save Key.',
-        unauthorized_api_key: 'OpenAI rejected this API key (401/403). Verify the key and try again.',
-        rate_limited: 'OpenAI rate limit reached. Requests will resume after a short pause.',
+        missing_api_key: `No ${name} API key configured. Paste a key and click Save Key.`,
+        unauthorized_api_key: `${name} rejected this API key (401/403). Verify the key and try again.`,
+        rate_limited: `${name} rate limit reached. Requests will resume after a short pause.`,
         deadline_expired: 'Request timed out. Increase the deadline or retry.',
         connection_failure: 'Could not reach the classification service.',
         not_paired: 'Local Python server is not paired yet.',
@@ -168,14 +175,14 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         feedback.hidden = !statusMsg;
         host.append(feedback);
 
-        // 1. OpenAI Decisions API / Provider Section
+        // 1. Decisions API / Provider Section
         const providerSec = el('section', 'options-section');
         const providerTitle = el('h2', 'section-title');
-        providerTitle.append(dialogIcon('sparkles', 20), document.createTextNode('AI Feed Filter · OpenAI Decisions'));
+        providerTitle.append(dialogIcon('sparkles', 20), document.createTextNode('AI Feed Filter · Decisions API'));
         providerSec.append(
             providerTitle,
             el('p', 'section-description',
-                'Evaluates rendered X posts with OpenAI\'s Decisions API (gpt-6-luna) or your optional local Python server, collapsing and auto-blocking engagement bait and rage bait.')
+                'Evaluates rendered X posts with OpenAI Decisions API (gpt-6-luna), Google Gemini Decisions API (gemini-decision-1, multimodal), or an optional local Python server — collapsing and auto-blocking engagement bait, rage bait, and blatant AI slop.')
         );
 
         const statsStrip = el('div', 'ai-stats-grid');
@@ -196,11 +203,15 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         const provInfo = el('div', 'option-info');
         provInfo.append(
             el('span', 'option-label', 'Classification Provider'),
-            el('span', 'option-description', 'OpenAI Decisions API runs directly from the extension with no local server needed.')
+            el('span', 'option-description', 'OpenAI and Google Gemini Decisions APIs run directly from the extension with no local server needed.')
         );
         const provSelect = el('select', 'option-select');
         provSelect.disabled = busy;
-        for (const [val, label] of [['openai', 'OpenAI Decisions API (gpt-6-luna)'], ['local', 'Local Python Companion (127.0.0.1:8787)']]) {
+        for (const [val, label] of [
+            ['openai', 'OpenAI Decisions API (gpt-6-luna)'],
+            ['gemini', 'Google Gemini Decisions API (gemini-decision-1 · multimodal)'],
+            ['local', 'Local Python Companion (127.0.0.1:8787)']
+        ]) {
             const opt = el('option', '', label);
             opt.value = val;
             opt.selected = draft.provider === val;
@@ -208,6 +219,11 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         }
         provSelect.addEventListener('change', () => {
             draft.provider = provSelect.value;
+            const nextLabel = draft.provider === 'gemini'
+                ? 'Google Gemini Decisions API'
+                : draft.provider === 'openai'
+                    ? 'OpenAI Decisions API'
+                    : 'Local Python server';
             void withBusy(async () => {
                 const res = await browserAPI.runtime.sendMessage({
                     type: MESSAGE_TYPES.AI_SAVE_SETTINGS,
@@ -215,7 +231,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                 });
                 if (!res?.success) throw new Error(res?.error || 'Could not switch provider.');
                 await loadAll(false);
-            }, `Switched provider to ${draft.provider === 'openai' ? 'OpenAI Decisions API' : 'Local Python server'}.`);
+            }, `Switched provider to ${nextLabel}.`);
         });
         provRow.append(provInfo, provSelect);
         provGroup.append(provRow);
@@ -247,7 +263,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                 void withBusy(async () => {
                     const res = await browserAPI.runtime.sendMessage({
                         type: MESSAGE_TYPES.AI_SET_API_KEY,
-                        payload: { apiKey: entered }
+                        payload: { apiKey: entered, provider: 'openai' }
                     });
                     if (!res?.success) throw new Error(res?.error || 'Could not save API key.');
                     keyInput.value = '';
@@ -263,9 +279,9 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                     const candidate = keyInput.value.trim();
                     const res = await browserAPI.runtime.sendMessage({
                         type: MESSAGE_TYPES.AI_TEST_CONNECTION,
-                        payload: candidate ? { apiKey: candidate } : {}
+                        payload: { provider: 'openai', ...(candidate ? { apiKey: candidate } : {}) }
                     });
-                    if (!res?.success) throw new Error(formatError(res?.error, res?.detail));
+                    if (!res?.success) throw new Error(formatError(res?.error, res?.detail, 'openai'));
                     setFeedback(
                         `Connected to OpenAI Decisions API (${res.model}) in ${res.latencyMs} ms · sample bait score ${Math.round(res.sampleProbability * 100)}%.`,
                         'success'
@@ -281,7 +297,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                 void withBusy(async () => {
                     await browserAPI.runtime.sendMessage({
                         type: MESSAGE_TYPES.AI_SET_API_KEY,
-                        payload: { apiKey: '' }
+                        payload: { apiKey: '', provider: 'openai' }
                     });
                     await loadAll(false);
                 }, 'OpenAI API key removed.');
@@ -307,6 +323,119 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             modelInput.addEventListener('input', () => { draft.openaiModel = modelInput.value.trim(); });
             modelRow.append(modelInfo, modelInput);
             provGroup.append(modelRow);
+        } else if (draft.provider === 'gemini') {
+            const keyRow = el('div', 'ai-field-block');
+            const statusPill = el('span', `ai-pill ${view.hasGeminiApiKey ? 'ready' : 'warn'}`,
+                view.hasGeminiApiKey ? `Gemini Key Active (${view.maskedGeminiApiKey})` : 'Gemini Key Missing');
+            const keyLabel = el('div', 'ai-field-header');
+            keyLabel.append(el('span', 'option-label', 'Google Gemini API Key'), statusPill);
+
+            const keyInputRow = el('div', 'ai-inline-row');
+            const keyInput = el('input', 'ai-input');
+            keyInput.type = 'password';
+            keyInput.autocomplete = 'new-password';
+            keyInput.spellcheck = false;
+            keyInput.placeholder = view.hasGeminiApiKey ? 'Key saved — paste a new AIza... key to replace' : 'Paste your Gemini API key (AIza...)';
+            keyInput.disabled = busy;
+
+            const saveKeyBtn = el('button', 'btn btn-primary', 'Save Key');
+            saveKeyBtn.type = 'button';
+            saveKeyBtn.disabled = busy;
+            saveKeyBtn.addEventListener('click', () => {
+                const entered = keyInput.value.trim();
+                if (!entered) {
+                    setFeedback('Paste a Google Gemini API key first.', 'error');
+                    return;
+                }
+                void withBusy(async () => {
+                    const res = await browserAPI.runtime.sendMessage({
+                        type: MESSAGE_TYPES.AI_SET_API_KEY,
+                        payload: { apiKey: entered, provider: 'gemini' }
+                    });
+                    if (!res?.success) throw new Error(res?.error || 'Could not save Gemini API key.');
+                    keyInput.value = '';
+                    await loadAll(false);
+                }, 'Google Gemini API key saved locally (never exported in backups).');
+            });
+
+            const testConnBtn = el('button', 'btn btn-secondary', 'Test Connection');
+            testConnBtn.type = 'button';
+            testConnBtn.disabled = busy;
+            testConnBtn.addEventListener('click', () => {
+                void withBusy(async () => {
+                    const candidate = keyInput.value.trim();
+                    const res = await browserAPI.runtime.sendMessage({
+                        type: MESSAGE_TYPES.AI_TEST_CONNECTION,
+                        payload: { provider: 'gemini', ...(candidate ? { apiKey: candidate } : {}) }
+                    });
+                    if (!res?.success) throw new Error(formatError(res?.error, res?.detail, 'gemini'));
+                    setFeedback(
+                        `Connected to Google Gemini Decisions API (${res.model}) in ${res.latencyMs} ms · sample bait score ${Math.round(res.sampleProbability * 100)}%.`,
+                        'success'
+                    );
+                    await loadAll(false);
+                });
+            });
+
+            const clearKeyBtn = el('button', 'btn btn-secondary', 'Clear Key');
+            clearKeyBtn.type = 'button';
+            clearKeyBtn.disabled = busy || !view.hasGeminiApiKey;
+            clearKeyBtn.addEventListener('click', () => {
+                void withBusy(async () => {
+                    await browserAPI.runtime.sendMessage({
+                        type: MESSAGE_TYPES.AI_SET_API_KEY,
+                        payload: { apiKey: '', provider: 'gemini' }
+                    });
+                    await loadAll(false);
+                }, 'Google Gemini API key removed.');
+            });
+
+            keyInputRow.append(keyInput, saveKeyBtn, testConnBtn, clearKeyBtn);
+            keyRow.append(
+                keyLabel,
+                keyInputRow,
+                el('p', 'section-hint', 'Create a key in Google AI Studio (aistudio.google.com/apikey). Stored only in trusted browser extension storage — never sent to X pages or included in exported backups.')
+            );
+            provGroup.append(keyRow);
+
+            const modelRow = el('div', 'option-row');
+            const modelInfo = el('div', 'option-info');
+            modelInfo.append(
+                el('span', 'option-label', 'Decision Model'),
+                el('span', 'option-description', 'Google Gemini Decisions API (v1beta/decisions) uses gemini-decision-1 for fast calibrated multimodal scoring with zero output tokens.')
+            );
+            const modelInput = el('input', 'ai-input ai-input-compact');
+            modelInput.value = draft.geminiModel || 'gemini-decision-1';
+            modelInput.disabled = busy;
+            modelInput.addEventListener('input', () => { draft.geminiModel = modelInput.value.trim(); });
+            modelRow.append(modelInfo, modelInput);
+            provGroup.append(modelRow);
+
+            const mmRow = el('div', 'option-row');
+            const mmInfo = el('div', 'option-info');
+            mmInfo.append(
+                el('span', 'option-label', 'Analyze post images with Gemini (multimodal)'),
+                el('span', 'option-description', 'Includes up to 2 outer-post images alongside tweet text so Gemini judges memes, screenshots, and image-only posts in context. Automatically falls back to text-only if an image cannot be fetched.')
+            );
+            const mmToggle = el('label', 'toggle');
+            const mmInput = document.createElement('input');
+            mmInput.type = 'checkbox';
+            mmInput.checked = draft.geminiIncludeImages !== false;
+            mmInput.disabled = busy;
+            mmInput.addEventListener('change', () => {
+                draft.geminiIncludeImages = mmInput.checked;
+                void withBusy(async () => {
+                    const res = await browserAPI.runtime.sendMessage({
+                        type: MESSAGE_TYPES.AI_SAVE_SETTINGS,
+                        payload: { patch: { geminiIncludeImages: draft.geminiIncludeImages } }
+                    });
+                    if (!res?.success) throw new Error(res?.error || 'Could not update multimodal setting.');
+                    await loadAll(false);
+                }, draft.geminiIncludeImages ? 'Gemini multimodal image analysis enabled.' : 'Gemini multimodal image analysis disabled (text-only).');
+            });
+            mmToggle.append(mmInput, el('span', 'toggle-slider'));
+            mmRow.append(mmInfo, mmToggle);
+            provGroup.append(mmRow);
         } else {
             const localRow = el('div', 'ai-field-block');
             localRow.append(
@@ -326,7 +455,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                         type: MESSAGE_TYPES.AI_PAIR_LOCAL,
                         payload: { token: tokInput.value.trim() }
                     });
-                    if (!res?.success) throw new Error(formatError(res?.error));
+                    if (!res?.success) throw new Error(formatError(res?.error, '', 'local'));
                     await loadAll(false);
                 }, 'Paired with local Python server.');
             });
@@ -336,7 +465,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         }
 
         if (view.lastError) {
-            const errNote = el('p', 'ai-inline-error', formatError(view.lastError));
+            const errNote = el('p', 'ai-inline-error', formatError(view.lastError, '', draft.provider));
             provGroup.append(errNote);
         }
         providerSec.append(provGroup);
@@ -532,7 +661,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         rubricSec.append(
             el('h2', 'section-title', `Decision Prompt & Rubric (v${rubricDraft.version})`),
             el('p', 'section-description',
-                'Customize the exact instructions sent to OpenAI gpt-6-luna. Updated by default to automatically detect and block accounts posting engagement bait, rage bait, clickbait, and drama farming.')
+                'Customize the exact instructions sent to OpenAI (gpt-6-luna) or Google Gemini (gemini-decision-1). Tuned by default to detect engagement bait, rage bait, clickbait, drama farming, and blatant AI slop.')
         );
 
         const rubricGroup = el('div', 'settings-group ai-card-block');
@@ -661,10 +790,20 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         host.append(rubricSec);
 
         // 4. Live Sandbox Tester
+        const activeTestModel = draft.provider === 'gemini'
+            ? (draft.geminiModel || 'gemini-decision-1')
+            : draft.provider === 'openai'
+                ? (draft.openaiModel || 'gpt-6-luna')
+                : 'local companion';
+        const testBtnLabel = draft.provider === 'gemini'
+            ? 'Classify with Gemini Decisions'
+            : draft.provider === 'openai'
+                ? 'Classify with OpenAI Decisions'
+                : 'Classify with Local Server';
         const testSec = el('section', 'options-section');
         testSec.append(
             el('h2', 'section-title', 'Test a Post Live'),
-            el('p', 'section-description', 'Paste sample post text to test how gpt-6-luna scores it and whether the author would be automatically blocked.')
+            el('p', 'section-description', `Paste sample post text to test how ${activeTestModel} scores it and whether the author would be automatically blocked.`)
         );
         const testGroup = el('div', 'settings-group ai-card-block');
         const outerTa = el('textarea', 'ai-textarea');
@@ -681,7 +820,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         quoteTa.disabled = busy;
         quoteTa.addEventListener('input', () => { testQuoteText = quoteTa.value; });
 
-        const testBtn = el('button', 'btn btn-primary', 'Classify with OpenAI Decisions');
+        const testBtn = el('button', 'btn btn-primary', testBtnLabel);
         testBtn.type = 'button';
         testBtn.disabled = busy;
         testBtn.addEventListener('click', () => {
@@ -695,7 +834,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                     type: MESSAGE_TYPES.AI_TEST_POST,
                     payload: { post }
                 });
-                if (answer?.error) throw new Error(formatError(answer.error));
+                if (answer?.error) throw new Error(formatError(answer.error, '', draft.provider));
                 testResult = answer;
             });
         });
@@ -716,10 +855,11 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                 : (testResult.decision?.action || 'show').toUpperCase();
             const badgeClass = testResult.decision?.shouldBlockAccount ? 'danger' : (testResult.decision?.action === 'show' ? 'ready' : 'warn');
             const head = el('div', 'ai-field-header');
+            const mmTag = testResult.result?.multimodal ? ' · multimodal' : '';
             head.append(
                 el('strong', '', `Verdict: ${verdict}`),
                 el('span', `ai-pill ${badgeClass}`,
-                    `${testResult.result?.model?.id || 'gpt-6-luna'} · ${Math.round(testResult.result?.timing?.inference_ms || 0)} ms`)
+                    `${testResult.result?.model?.id || activeTestModel}${mmTag} · ${Math.round(testResult.result?.timing?.inference_ms || 0)} ms`)
             );
             out.append(head);
             if (testResult.decision?.reasons?.length) {
@@ -748,7 +888,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         const evalSec = el('section', 'options-section');
         evalSec.append(
             el('h2', 'section-title', `Recent AI Evaluations (${recentEvals.length})`),
-            el('p', 'section-description', 'Live log of the most recent X posts scored by OpenAI gpt-6-luna (newest first), including clean posts so you can verify the AI filter is actively running.')
+            el('p', 'section-description', 'Live log of the most recent X posts scored by OpenAI (gpt-6-luna) or Google Gemini (gemini-decision-1), newest first — including clean posts so you can verify the AI filter is actively running.')
         );
         const evalGroup = el('div', 'settings-group ai-card-block');
         const evalActions = el('div', 'ai-actions-row');
@@ -805,6 +945,8 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                     top.append(el('span', 'ai-pill', `${titleFor(item.topSignal.id)} ${Math.round(item.topSignal.score * 100)}%`));
                 }
                 const metaBits = [];
+                if (item.model) metaBits.push(item.model);
+                if (item.multimodal) metaBits.push('multimodal');
                 if (Number.isFinite(item.ms)) metaBits.push(`${item.ms} ms`);
                 if (item.cached) metaBits.push('cached');
                 const timeStr = formatTimestamp(item.time);

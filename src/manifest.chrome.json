@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "X-Posed + AI Feed Filter",
-  "version": "4.5.5",
-  "description": "AI feed filter for X powered by OpenAI's Decisions API (gpt-6-luna), with one-click & automatic bait blocking and account context badges.",
+  "version": "4.6.0",
+  "description": "AI feed filter for X powered by OpenAI (gpt-6-luna) and Google Gemini (gemini-decision-1) Decisions APIs, with one-click & automatic bait blocking.",
   
   "icons": {
     "16": "icons/icon16.png",
@@ -21,6 +21,7 @@
     "*://*.twitter.com/*",
     "https://x-posed-cache.xaitax.workers.dev/*",
     "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*",
     "http://127.0.0.1/*"
   ],
 

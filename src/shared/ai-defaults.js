@@ -12,6 +12,7 @@ export const AI_STORAGE_KEYS = Object.freeze({
     ERROR: 'x_ai_filter_last_error',
     OPENAI_KEY: 'x_ai_openai_api_key',
     OPENAI_KEY_CLEARED: 'x_ai_openai_key_cleared',
+    GEMINI_KEY: 'x_ai_gemini_api_key',
     LOCAL_TOKEN: 'x_ai_local_pairing_token'
 });
 
@@ -47,6 +48,7 @@ export const AI_SIGNAL_LABELS = Object.freeze({
 });
 
 export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
+export const DEFAULT_GEMINI_MODEL = 'gemini-decision-1';
 export const DEFAULT_LOCAL_COMPANION_URL = 'http://127.0.0.1:8787';
 
 export const DEFAULT_COMMON_INSTRUCTIONS =
@@ -193,8 +195,10 @@ export const DEFAULT_AI_SETTINGS = Object.freeze({
     version: 3,
     enabled: true,
     mode: 'collapse', // 'paused' | 'observe' | 'collapse'
-    provider: 'openai', // 'openai' | 'local'
+    provider: 'openai', // 'openai' | 'gemini' | 'local'
     openaiModel: DEFAULT_OPENAI_MODEL,
+    geminiModel: DEFAULT_GEMINI_MODEL,
+    geminiIncludeImages: true,
     localServerUrl: DEFAULT_LOCAL_COMPANION_URL,
     scope: 'all_feeds', // 'all_feeds' | 'home_only'
     hideFilteredPosts: false,
@@ -252,7 +256,7 @@ export function normalizeAllowlist(list) {
 export function validateAiSettingsPatch(patch) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
     const allowed = new Set([
-        'enabled', 'mode', 'provider', 'openaiModel', 'localServerUrl', 'scope',
+        'enabled', 'mode', 'provider', 'openaiModel', 'geminiModel', 'geminiIncludeImages', 'localServerUrl', 'scope',
         'hideFilteredPosts', 'autoBlockAccounts', 'protectFollowing',
         'categories', 'hidePolitics', 'preserveSubstance', 'thresholds',
         'allowlist', 'deadlineMs', 'collectExamples', 'exampleRetentionDays'
@@ -261,9 +265,10 @@ export function validateAiSettingsPatch(patch) {
         if (!allowed.has(key)) return false;
     }
     if ('mode' in patch && !['paused', 'observe', 'collapse'].includes(patch.mode)) return false;
-    if ('provider' in patch && !['openai', 'local'].includes(patch.provider)) return false;
+    if ('provider' in patch && !['openai', 'gemini', 'local'].includes(patch.provider)) return false;
     if ('scope' in patch && !['all_feeds', 'home_only'].includes(patch.scope)) return false;
     if ('openaiModel' in patch && (typeof patch.openaiModel !== 'string' || !/^[a-zA-Z0-9._:-]{2,64}$/.test(patch.openaiModel))) return false;
+    if ('geminiModel' in patch && (typeof patch.geminiModel !== 'string' || !/^[a-zA-Z0-9._:/-]{2,80}$/.test(patch.geminiModel))) return false;
     if ('localServerUrl' in patch) {
         if (typeof patch.localServerUrl !== 'string') return false;
         try {
@@ -273,7 +278,7 @@ export function validateAiSettingsPatch(patch) {
             return false;
         }
     }
-    for (const key of ['enabled', 'hideFilteredPosts', 'autoBlockAccounts', 'protectFollowing', 'hidePolitics', 'preserveSubstance', 'collectExamples']) {
+    for (const key of ['enabled', 'geminiIncludeImages', 'hideFilteredPosts', 'autoBlockAccounts', 'protectFollowing', 'hidePolitics', 'preserveSubstance', 'collectExamples']) {
         if (key in patch && typeof patch[key] !== 'boolean') return false;
     }
     if ('categories' in patch) {
