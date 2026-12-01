@@ -7,7 +7,7 @@ Browser extension for Chrome, Brave, Edge, and Firefox that scores posts on **X 
 ## Features
 
 - **OpenAI Decisions API (`gpt-6-luna`)** — Runs directly from the extension's background worker with no local server needed. Evaluates each post across probabilistic `0%–100%` predicates in ~200–600 ms and caches results locally in IndexedDB.
-- **Tuned for Real Bait, Not Jokes** — Distinguishes genuine engagement farming, outrage/drama farming, clickbait hype, and manipulative rhetoric from jokes, memes, shitposts, banter, image captions, and substantive posts.
+- **Tuned for Real Bait & Slop, Not Jokes or Technical Writeups** — Distinguishes genuine engagement farming, outrage/drama farming, clickbait hype, blatant hollow AI-generated slop, and manipulative rhetoric from jokes, memes, shitposts, banter, image captions, and substantive engineering/technical posts (even if cleanly written or AI-assisted).
 - **Three Score Bands (Configurable Thresholds)**
   - **`0% – 54%` (Clean):** Left untouched.
   - **`55% – 77%` (Flag):** Stays visible with an inline `AI flag` bar (`Block`, `Why`, `Keep`, `Bad post`).

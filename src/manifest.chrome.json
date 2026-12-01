@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "X-Posed + AI Feed Filter",
-  "version": "4.5.4",
+  "version": "4.5.5",
   "description": "AI feed filter for X powered by OpenAI's Decisions API (gpt-6-luna), with one-click & automatic bait blocking and account context badges.",
   
   "icons": {

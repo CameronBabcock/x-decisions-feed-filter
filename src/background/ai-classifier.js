@@ -7,6 +7,7 @@ import browserAPI from '../shared/browser-api.js';
 import {
     AI_STORAGE_KEYS,
     DEFAULT_AI_RUBRIC,
+    DEFAULT_AI_SETTINGS,
     DEFAULT_OPENAI_MODEL,
     EMPTY_AI_STATS,
     cloneDefaultAiSettings,
@@ -152,7 +153,17 @@ export class AiFeedService {
                 const data = await this.storage.get(keys);
 
                 if (data[AI_STORAGE_KEYS.SETTINGS] && typeof data[AI_STORAGE_KEYS.SETTINGS] === 'object') {
-                    this.settings = { ...cloneDefaultAiSettings(), ...data[AI_STORAGE_KEYS.SETTINGS] };
+                    const saved = data[AI_STORAGE_KEYS.SETTINGS];
+                    const merged = { ...cloneDefaultAiSettings(), ...saved };
+                    const prevVersion = Number.isInteger(saved.version) ? saved.version : 1;
+                    if (prevVersion < DEFAULT_AI_SETTINGS.version) {
+                        if (Array.isArray(merged.categories) && !merged.categories.includes('ai_generated_slop')) {
+                            merged.categories = [...merged.categories, 'ai_generated_slop'];
+                        }
+                        merged.version = DEFAULT_AI_SETTINGS.version;
+                        await this.storage.set({ [AI_STORAGE_KEYS.SETTINGS]: merged });
+                    }
+                    this.settings = merged;
                 } else {
                     await this.storage.set({ [AI_STORAGE_KEYS.SETTINGS]: this.settings });
                 }
@@ -340,7 +351,7 @@ export class AiFeedService {
         const cleaned = { ...patch };
         if ('allowlist' in cleaned) cleaned.allowlist = normalizeAllowlist(cleaned.allowlist);
         const providerChanged = cleaned.provider && cleaned.provider !== this.settings.provider;
-        this.settings = { ...this.settings, ...cleaned, version: 2 };
+        this.settings = { ...this.settings, ...cleaned, version: DEFAULT_AI_SETTINGS.version };
         this.queue.setConcurrency(this.settings.provider === 'openai' ? 4 : 1);
         if (cleaned.mode === 'paused' || cleaned.enabled === false || providerChanged) {
             this.invalidate();

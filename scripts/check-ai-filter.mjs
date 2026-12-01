@@ -121,6 +121,7 @@ function makeScores(post, signals, overrides = {}) {
             engagement_bait: 0.05,
             ragebait: 0.05,
             clickbait_slop: 0.05,
+            ai_generated_slop: 0.05,
             manipulative_political_rhetoric: 0.05,
             political_topic: 0.05,
             substantive_information: 0.1,
@@ -145,6 +146,15 @@ const ragePost = await makePost('Imagine defending these disgusting idiots ruini
 const rageDecision = decidePost(ragePost, makeScores(ragePost, { ragebait: 0.95 }), settings);
 assert.equal(rageDecision.action, 'collapse');
 assert.equal(rageDecision.shouldBlockAccount, true, 'Rage bait triggers collapse + auto-block');
+
+const aiSlopPost = await makePost('In todays fast-paced digital landscape, winners do not just ship code — they ship clarity. Let that sink in.');
+const aiSlopDecision = decidePost(aiSlopPost, makeScores(aiSlopPost, { ai_generated_slop: 0.96, substantive_information: 0.04 }), settings);
+assert.equal(aiSlopDecision.action, 'collapse');
+assert.equal(aiSlopDecision.shouldBlockAccount, true, 'Blatant hollow AI slop triggers collapse + auto-block');
+
+const engWriteupDecision = decidePost(aiSlopPost, makeScores(aiSlopPost, { ai_generated_slop: 0.82, substantive_information: 0.94 }), settings);
+assert.equal(engWriteupDecision.action, 'annotate');
+assert.equal(engWriteupDecision.shouldBlockAccount, false, 'Substantive technical writeup is never auto-blocked as AI slop');
 
 // Plain political topic collapses when hidePolitics=true, but does NOT auto-block the account
 const polSettings = { ...settings, hidePolitics: true };
@@ -189,7 +199,7 @@ const unseenMediaFormatted = formatPostForDecisions(await makePost('So called fr
 assert.ok(unseenMediaFormatted.includes('Media note:'), 'Unseen-media note added when image/video has no alt text');
 
 const qs = buildDecisionQuestions(DEFAULT_AI_RUBRIC);
-assert.equal(qs.length, 7);
+assert.equal(qs.length, 8);
 assert.ok(qs.every(q => q.type === 'predicate' && typeof q.name === 'string' && q.instructions.length > 20));
 
 let capturedRequest;
@@ -316,6 +326,16 @@ try {
     const upgradedView = await upgradedService.getView();
     assert.equal(upgradedView.rubric.version, DEFAULT_AI_RUBRIC.version, 'Unmodified built-in rubric auto-upgrades to latest default');
     assert.equal(upgradedView.rubric.common_instructions, DEFAULT_AI_RUBRIC.common_instructions);
+
+    // Older v2 settings automatically pick up the new ai_generated_slop default category once
+    const oldSettings = cloneDefaultAiSettings();
+    oldSettings.version = 2;
+    oldSettings.categories = oldSettings.categories.filter(c => c !== 'ai_generated_slop');
+    mem.set(AI_STORAGE_KEYS.SETTINGS, oldSettings);
+    const migratedService = new AiFeedService({ storage: mockStorage, fetchImpl: mockFetch });
+    const migratedView = await migratedService.getView();
+    assert.equal(migratedView.settings.version, 3, 'v2 settings migrate to v3');
+    assert.ok(migratedView.settings.categories.includes('ai_generated_slop'), 'Migration adds ai_generated_slop category');
 
     // Clearing API key persists cleared state across restarts
     await service.setApiKey('');

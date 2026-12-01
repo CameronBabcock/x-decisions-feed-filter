@@ -1,6 +1,6 @@
 {
   "name": "x-decisions-feed-filter",
-  "version": "4.5.4",
+  "version": "4.5.5",
   "description": "AI feed filter for X (Twitter) powered by OpenAI's Decisions API (gpt-6-luna), with one-click & automatic bait account blocking.",
   "type": "module",
   "scripts": {

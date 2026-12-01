@@ -20,6 +20,7 @@ export const AI_STANDARD_SIGNALS = Object.freeze([
     'engagement_bait',
     'ragebait',
     'clickbait_slop',
+    'ai_generated_slop',
     'manipulative_political_rhetoric',
     'political_topic',
     'substantive_information'
@@ -30,6 +31,7 @@ export const AI_BLOCKABLE_DEFAULTS = Object.freeze([
     'engagement_bait',
     'ragebait',
     'clickbait_slop',
+    'ai_generated_slop',
     'manipulative_political_rhetoric'
 ]);
 
@@ -38,6 +40,7 @@ export const AI_SIGNAL_LABELS = Object.freeze({
     engagement_bait: 'Engagement bait',
     ragebait: 'Rage bait',
     clickbait_slop: 'Clickbait & drama farming',
+    ai_generated_slop: 'Blatant AI-generated slop',
     manipulative_political_rhetoric: 'Manipulative political rhetoric',
     political_topic: 'Political topic',
     substantive_information: 'Substantive information'
@@ -55,16 +58,16 @@ export const DEFAULT_COMMON_INSTRUCTIONS =
     'If the post has an unseen image, video, or GIF and the caption reads like a joke, meme, reaction, or casual commentary, answer NO.';
 
 export const DEFAULT_AI_RUBRIC = Object.freeze({
-    version: 3,
+    version: 4,
     common_instructions: DEFAULT_COMMON_INSTRUCTIONS,
     signals: [
         {
             id: 'auto_block_account',
             label: 'Auto-block bait verdict',
             instructions:
-                'Should this account be automatically blocked for posting clear, bad-faith engagement bait, rage bait, outrage/drama farming, clickbait, impression farming, or manipulative slop? ' +
-                'Answer YES (high probability) ONLY when the outer post is unmistakably designed to farm clicks, replies, likes, reposts, or genuine real-world angry outrage — such as explicit interaction prompts ("agree?", "thoughts?", "drop a ...", "unpopular opinion", "reply YES", "comment X for DM"), genuine bad-faith tribal dunking or hostility aimed at provoking angry arguments, fake "BREAKING" hype, or low-effort viral farming. ' +
-                'Answer NO for jokes, memes, ironic image/video meme captions, shitposting, playful banter, parody/satire, absurd or edgy comedy, character-trope or comedic quote-tweet riffs, genuine news reporting, concrete technical or creative work, reasoned criticism with specifics, sincere questions, or ordinary personal updates. Blunt profanity, mock hostility, or crude jokes alone are NOT bait. When in doubt, answer NO.',
+                'Should this account be automatically blocked for posting clear, bad-faith engagement bait, rage bait, outrage/drama farming, clickbait, blatant hollow AI-generated slop, or manipulative slop? ' +
+                'Answer YES (high probability) ONLY when the outer post is unmistakably designed to farm clicks, replies, likes, reposts, or genuine real-world angry outrage — such as explicit interaction prompts ("agree?", "thoughts?", "drop a ...", "unpopular opinion", "reply YES", "comment X for DM"), genuine bad-faith tribal dunking or hostility aimed at provoking angry arguments, fake "BREAKING" hype, low-effort viral farming, or blatantly AI-generated boilerplate/platitude slop with zero real technical or factual merit. ' +
+                'Answer NO for jokes, memes, ironic image/video meme captions, shitposting, playful banter, parody/satire, absurd or edgy comedy, character-trope or comedic quote-tweet riffs, genuine news reporting, concrete technical writeups or engineering posts (even if cleanly structured or AI-assisted), reasoned criticism with specifics, sincere questions, or ordinary personal updates. Blunt profanity, mock hostility, or crude jokes alone are NOT bait. When in doubt, answer NO.',
             positive_examples: [
                 'Like and reply YES if you agree! Only 1% of people know this!',
                 'Unpopular opinion: coffee is overrated. Drop your hot take below!',
@@ -126,6 +129,24 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             enabled: true
         },
         {
+            id: 'ai_generated_slop',
+            label: 'Blatant AI-generated slop',
+            instructions:
+                'Is the outer post blatantly LLM/AI-generated slop with NO real technical merit, concrete specifics, or genuine human insight? ' +
+                'Answer YES (high probability) ONLY when BOTH are unmistakably true: (1) it reeks of synthetic ChatGPT/LLM boilerplate style — e.g. formulaic antitheses ("It is not just X — it is Y", "Stop doing X. Start doing Y."), hollow LinkedIn/guru platitudes ("In today\'s fast-paced landscape", "Here is the uncomfortable truth", "Let that sink in", "Read that again", "The quiet shift nobody is talking about"), repetitive staccato punchlines, emoji-bulleted generic takeaways, or buzzword salad; AND (2) it contributes no real technical substance, concrete data, code, mechanism, or specific lived detail. ' +
+                'Answer NO if the post has genuine technical, analytical, or factual merit — an engineer, researcher, or builder sharing a real technical writeup, architecture notes, benchmarks, debugging story, or domain explanation is NEVER AI slop, even if their prose is polished, structured with bullets/em-dashes, or edited with AI. Also answer NO for ordinary human posts, jokes, memes, news reporting, or anything uncertain. The bar for YES must be high: blatant, smelly, content-free AI slop only.',
+            positive_examples: [
+                'In today\'s rapidly evolving digital landscape, the best builders aren\'t just shipping code — they\'re shipping clarity. Stop chasing trends. Start building leverage. Let that sink in. 🚀',
+                'Most people think AI is about automation. It\'s not. It\'s about amplification. Here are 5 game-changing mindset shifts that separate top 1% thinkers from everyone else: 💡 1. Embrace adaptability... Read that again.'
+            ],
+            negative_examples: [
+                'We cut p99 query latency from 420ms to 19ms by replacing a correlated subquery with a partial covering index on (tenant_id, created_at). Here is the EXPLAIN ANALYZE breakdown and the one edge case that bit us.',
+                'Quick writeup on how we migrated our WebSocket fan-out from Redis pub/sub to NATS JetStream — memory dropped 60% and backpressure handling got way simpler. Notes & benchmarks below.',
+                'Normal human tweet, meme, joke, personal update, or reasoned opinion without hollow AI boilerplate.'
+            ],
+            enabled: true
+        },
+        {
             id: 'manipulative_political_rhetoric',
             label: 'Manipulative political rhetoric',
             instructions:
@@ -169,7 +190,7 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
 });
 
 export const DEFAULT_AI_SETTINGS = Object.freeze({
-    version: 2,
+    version: 3,
     enabled: true,
     mode: 'collapse', // 'paused' | 'observe' | 'collapse'
     provider: 'openai', // 'openai' | 'local'
