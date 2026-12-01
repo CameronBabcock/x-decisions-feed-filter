@@ -5,14 +5,15 @@
  * Show/Why/Block/Label controls, and hands off confirmed bait/slop accounts to the
  * shared X Auto-Block controller.
  */
-import { MESSAGE_TYPES, observedAccountId } from '../shared/constants.js';
+import { MESSAGE_TYPES, canonicalCountry, observedAccountId } from '../shared/constants.js';
 import { AI_SIGNAL_LABELS } from '../shared/ai-defaults.js';
 import { canonical, postKey } from '../shared/ai-hash.js';
+import { matchingBlockedRegions } from '../shared/region-membership.js';
 import { getLoggedInUsername } from '../shared/utils.js';
 import { isFocalTweet } from './post-identity.js';
 import { getProfile } from './profile-cache.js';
 import { isFollowing } from './following-cache.js';
-import { userInfoCache } from './observer.js';
+import { effectiveCountry, userInfoCache } from './observer.js';
 import { AI_SELECTORS, excludedSurface, extractTweetForAi, readTweetId, supportedAiRoute } from './ai-extract.js';
 
 const OWNED = '[data-lff-owned]';
@@ -219,6 +220,11 @@ export class AiFeedController {
             state.renderKey = null;
             state.suppressedHash = null;
             state.inspectAgain = false;
+            state.locationGraceUsed = false;
+            if (state.locationGraceTimer !== undefined) {
+                this.win.clearTimeout(state.locationGraceTimer);
+                state.locationGraceTimer = undefined;
+            }
             restoreAiArticle(state.article);
             state.ui = null;
         }
@@ -328,6 +334,11 @@ export class AiFeedController {
                     state.lastAnswer = null;
                     state.renderKey = null;
                     state.suppressedHash = null;
+                    state.locationGraceUsed = false;
+                    if (state.locationGraceTimer !== undefined) {
+                        this.win.clearTimeout(state.locationGraceTimer);
+                        state.locationGraceTimer = undefined;
+                    }
                     this.queue.delete(article);
                     restoreAiArticle(article);
                     state.ui = null;
@@ -339,6 +350,10 @@ export class AiFeedController {
             if (!article.isConnected || excludedSurface(article)) {
                 restoreAiArticle(article);
                 state.generation++;
+                if (state.locationGraceTimer !== undefined) {
+                    this.win.clearTimeout(state.locationGraceTimer);
+                    state.locationGraceTimer = undefined;
+                }
                 this.queue.delete(article);
                 this.pendingInspections.delete(state);
                 this.states.delete(article);
@@ -380,7 +395,9 @@ export class AiFeedController {
                     inspectAgain: false,
                     inFlightGeneration: null,
                     renderKey: null,
-                    suppressedHash: null
+                    suppressedHash: null,
+                    locationGraceUsed: false,
+                    locationGraceTimer: undefined
                 };
                 this.states.set(article, state);
                 this.nearObserver?.observe(article);
@@ -441,6 +458,33 @@ export class AiFeedController {
         return false;
     }
 
+    isAuthorBlockedByXPosed(author) {
+        if (!author) return false;
+        const handle = author.replace(/^@+/, '').toLowerCase();
+        const blocker = this.getAutoBlockController?.();
+        if (blocker?.isBlockedInSession?.(handle)) return true;
+        const xp = this.getXPosedFilters();
+        if (xp?.settings?.enabled === false) return false;
+        const info = userInfoCache.get(author) || userInfoCache.get(handle);
+        if (!info) return false;
+        const country = canonicalCountry(effectiveCountry(info, xp.settings?.flagFromDevice));
+        if (!country) return false;
+        if (xp.blockedCountries?.has(country)) return true;
+        return Boolean(
+            xp.blockedRegions?.size &&
+            matchingBlockedRegions(country, xp.blockedRegions, xp.settings?.regionCountrySelections).length > 0
+        );
+    }
+
+    hasPendingXPosedLocationCheck(author) {
+        if (!author) return false;
+        const xp = this.getXPosedFilters();
+        if (xp?.settings?.enabled === false) return false;
+        if (!(xp?.blockedCountries?.size || xp?.blockedRegions?.size)) return false;
+        const handle = author.replace(/^@+/, '').toLowerCase();
+        return !userInfoCache.has(author) && !userInfoCache.has(handle);
+    }
+
     async inspect(state) {
         if (!this.active() || !state.article.isConnected || excludedSurface(state.article) ||
             (!state.near && !this.fullyHidden(state)) || this.initial) {
@@ -481,15 +525,35 @@ export class AiFeedController {
                 state.lastAnswer = null;
                 state.renderKey = null;
                 state.suppressedHash = null;
+                state.locationGraceUsed = false;
+                if (state.locationGraceTimer !== undefined) {
+                    this.win.clearTimeout(state.locationGraceTimer);
+                    state.locationGraceTimer = undefined;
+                }
                 this.queue.delete(state.article);
                 restoreAiArticle(state.article);
                 state.ui = null;
             }
             state.input = input;
-            if (this.revealed.has(postKey(input.post)) || this.isAuthorExempt(input.author)) {
+            if (this.revealed.has(postKey(input.post)) || this.isAuthorExempt(input.author) ||
+                this.isAuthorBlockedByXPosed(input.author)) {
                 restoreAiArticle(state.article);
                 state.ui = null;
                 state.renderKey = null;
+                return;
+            }
+            // Give X-Posed's 200ms batched Cloud Cache lookup a brief head-start so posts
+            // from blocked countries/regions are hidden without wasting an AI API call.
+            if (!state.locationGraceUsed && this.hasPendingXPosedLocationCheck(input.author)) {
+                state.locationGraceUsed = true;
+                if (state.locationGraceTimer === undefined) {
+                    state.locationGraceTimer = this.win.setTimeout(() => {
+                        state.locationGraceTimer = undefined;
+                        if (state.article.isConnected && state.near && this.active()) {
+                            this.scheduleInspection(state);
+                        }
+                    }, 350);
+                }
                 return;
             }
             if (state.doneHash === input.post.input_hash) {
@@ -563,13 +627,15 @@ export class AiFeedController {
                     followingProtected
                 }
             });
-            if (!this.active() || epoch !== this.epoch || generation !== state.generation || !state.article.isConnected) return;
+            if (!this.active() || epoch !== this.epoch || generation !== state.generation ||
+                !state.article.isConnected || isHiddenByXPosed(state.article)) return;
             const current = await extractTweetForAi(state.article);
             if (!current || current.post.input_hash !== post.input_hash || current.post.status_id !== post.status_id ||
                 generation !== state.generation || epoch !== this.epoch) {
                 return;
             }
-            if (this.revealed.has(postKey(post)) || this.isAuthorExempt(current.author)) return;
+            if (this.revealed.has(postKey(post)) || this.isAuthorExempt(current.author) ||
+                this.isAuthorBlockedByXPosed(current.author)) return;
 
             state.doneHash = post.input_hash;
             if (answer?.error) {

@@ -96,6 +96,7 @@ async function initialize() {
             await initializeStorage();
             await profileStore.load();
             await cloudCache.init();
+            await aiFeedService.init().catch(err => console.warn('⚠️ AI Feed Filter init deferred:', err?.message || err));
 
             const storedHeaders = headersStorage.get();
             if (storedHeaders) apiClient.setHeaders(storedHeaders);
@@ -257,7 +258,7 @@ async function handleMessage(message, _sender) {
                 return await aiFeedService.setApiKey(payload?.apiKey ?? '', payload?.provider);
 
             case MESSAGE_TYPES.AI_TEST_CONNECTION:
-                return await aiFeedService.testConnection(payload?.apiKey, payload?.provider);
+                return await aiFeedService.testConnection(payload?.apiKey, payload?.provider, payload?.model);
 
             case MESSAGE_TYPES.AI_PAIR_LOCAL:
                 return await aiFeedService.pairLocal(payload?.token);
@@ -1553,58 +1554,68 @@ async function handleGetCacheBlockCandidates(context) {
     };
 }
 
-async function handleBlockCachedAccountInTab(payload) {
+async function sendToBestXTab(message) {
     const tabs = await browserAPI.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
-    const targetTab = tabs.find(t => t.id !== undefined && t.active && !t.discarded) ||
-        tabs.find(t => t.id !== undefined && !t.discarded) ||
-        tabs.find(t => t.id !== undefined);
-    if (!targetTab) {
-        return {
-            ok: false,
-            blocked: false,
-            code: 'NO_X_TAB',
-            error: 'Open an x.com tab first so the extension can block using your X session.'
-        };
-    }
-    try {
-        const result = await browserAPI.tabs.sendMessage(targetTab.id, {
-            type: MESSAGE_TYPES.BLOCK_CACHED_ACCOUNT_IN_TAB,
-            payload: {
-                accountId: payload?.accountId || '',
-                screenName: payload?.screenName || '',
-                reason: payload?.reason || 'Cached location'
+    const ordered = tabs
+        .filter(t => t.id !== undefined)
+        .sort((a, b) => Number(Boolean(b.active && !b.discarded)) - Number(Boolean(a.active && !a.discarded)) ||
+            Number(!b.discarded) - Number(!a.discarded));
+    if (!ordered.length) return { ok: false, code: 'NO_X_TAB' };
+    let lastError = null;
+    for (const tab of ordered) {
+        try {
+            const result = await browserAPI.tabs.sendMessage(tab.id, message);
+            if (result !== undefined && result !== null) {
+                return { ok: true, result };
             }
-        });
-        if (!result) {
-            return { ok: false, blocked: false, code: 'TAB_UNREACHABLE', error: 'Refresh your x.com tab and try again.' };
+        } catch (error) {
+            lastError = error;
         }
-        return result;
-    } catch (error) {
+    }
+    return {
+        ok: false,
+        code: 'TAB_UNREACHABLE',
+        error: lastError?.message || 'Could not reach an active x.com tab. Refresh x.com and try again.'
+    };
+}
+
+async function handleBlockCachedAccountInTab(payload) {
+    const delivery = await sendToBestXTab({
+        type: MESSAGE_TYPES.BLOCK_CACHED_ACCOUNT_IN_TAB,
+        payload: {
+            accountId: payload?.accountId || '',
+            screenName: payload?.screenName || '',
+            reason: payload?.reason || 'Cached location'
+        }
+    });
+    if (!delivery.ok) {
         return {
             ok: false,
             blocked: false,
-            code: 'TAB_UNREACHABLE',
-            error: error?.message || 'Could not reach an active x.com tab. Refresh x.com and try again.'
+            code: delivery.code,
+            error: delivery.code === 'NO_X_TAB'
+                ? 'Open an x.com tab first so the extension can block using your X session.'
+                : delivery.error
         };
     }
+    return delivery.result;
 }
 
 async function handleUnblockAccountInTab(payload) {
-    const tabs = await browserAPI.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
-    const targetTab = tabs.find(t => t.id !== undefined);
-    if (!targetTab) {
-        return { success: false, error: 'Open an x.com tab first so the extension can unblock using your X session.' };
+    const delivery = await sendToBestXTab({
+        type: MESSAGE_TYPES.UNBLOCK_ACCOUNT_IN_TAB,
+        payload: { accountId: payload?.accountId || '', screenName: payload?.screenName || '' }
+    });
+    if (!delivery.ok) {
+        return {
+            success: false,
+            error: delivery.code === 'NO_X_TAB'
+                ? 'Open an x.com tab first so the extension can unblock using your X session.'
+                : delivery.error
+        };
     }
-    try {
-        const result = await browserAPI.tabs.sendMessage(targetTab.id, {
-            type: MESSAGE_TYPES.UNBLOCK_ACCOUNT_IN_TAB,
-            payload: { accountId: payload?.accountId || '', screenName: payload?.screenName || '' }
-        });
-        if (result?.ok) return { success: true, result };
-        return { success: false, error: result?.code || 'Could not unblock account on X.' };
-    } catch (error) {
-        return { success: false, error: error?.message || 'Could not reach an active x.com tab.' };
-    }
+    if (delivery.result?.ok) return { success: true, result: delivery.result };
+    return { success: false, error: delivery.result?.code || 'Could not unblock account on X.' };
 }
 
 // Export for potential use in popup

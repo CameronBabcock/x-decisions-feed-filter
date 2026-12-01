@@ -205,7 +205,16 @@ filters.blockedRegions.add('south asia');
 filters.settings.regionCountrySelections = { 'south asia': ['india'] };
 ctx.consider(elem, 'locuser');
 assert.ok(capturedReq && capturedReq.source === 'xposed-location', 'Region country match triggers xposed-location');
-console.log('✓ Production observer auto-block location/region/filter routing');
+
+// Virtual-scroller detachment while queued must NOT drop a verified location recheck
+elem.isConnected = false;
+const detachedVerdict = capturedReq.recheck(filters);
+assert.ok(detachedVerdict && detachedVerdict.source === 'xposed-location', 'Detached DOM node still re-verifies location against cache');
+filters.allowedUsers.add('locuser');
+assert.equal(capturedReq.recheck(filters), null, 'Allowlisting cancels detached location block safely');
+filters.allowedUsers.clear();
+elem.isConnected = true;
+console.log('✓ Production observer auto-block location/region/filter routing (including virtual-scroll detachment)');
 
 // 5. Controller flow + Undo unblock & session suppression
 mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000 });
@@ -251,7 +260,10 @@ try {
     followed.clear();
 
     // Auto-block executes and presents Undo toast WITH post snippet for AI blocks
+    // (even if X's virtual scroller detaches the tweet DOM node before pump runs)
+    const detachedArticle = { isConnected: false };
     assert.equal(controller.requestAutoBlock({
+        element: detachedArticle,
         screenName: 'ragefarmer',
         source: 'ai-filter',
         reason: 'AI: Rage bait (96%)',

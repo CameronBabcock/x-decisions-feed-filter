@@ -279,7 +279,11 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                     const candidate = keyInput.value.trim();
                     const res = await browserAPI.runtime.sendMessage({
                         type: MESSAGE_TYPES.AI_TEST_CONNECTION,
-                        payload: { provider: 'openai', ...(candidate ? { apiKey: candidate } : {}) }
+                        payload: {
+                            provider: 'openai',
+                            ...(draft.openaiModel ? { model: draft.openaiModel } : {}),
+                            ...(candidate ? { apiKey: candidate } : {})
+                        }
                     });
                     if (!res?.success) throw new Error(formatError(res?.error, res?.detail, 'openai'));
                     setFeedback(
@@ -366,7 +370,11 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                     const candidate = keyInput.value.trim();
                     const res = await browserAPI.runtime.sendMessage({
                         type: MESSAGE_TYPES.AI_TEST_CONNECTION,
-                        payload: { provider: 'gemini', ...(candidate ? { apiKey: candidate } : {}) }
+                        payload: {
+                            provider: 'gemini',
+                            ...(draft.geminiModel ? { model: draft.geminiModel } : {}),
+                            ...(candidate ? { apiKey: candidate } : {})
+                        }
                     });
                     if (!res?.success) throw new Error(formatError(res?.error, res?.detail, 'gemini'));
                     setFeedback(
@@ -1075,7 +1083,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
     }
 
     const onRuntimeMessage = message => {
-        if (destroyed) return;
+        if (destroyed || busy) return;
         if (message?.type === MESSAGE_TYPES.AI_SETTINGS_UPDATED) {
             void loadAll(false);
         }

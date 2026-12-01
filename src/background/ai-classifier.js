@@ -459,7 +459,7 @@ export class AiFeedService {
         };
     }
 
-    async testConnection(candidateKey, provider) {
+    async testConnection(candidateKey, provider, candidateModel) {
         await this.init();
         const target = provider || this.settings.provider;
         if (target === 'local') {
@@ -481,10 +481,13 @@ export class AiFeedService {
         }
         if (target === 'gemini') {
             const keyToTest = typeof candidateKey === 'string' && candidateKey.trim() ? candidateKey.trim() : this.geminiApiKey;
+            const modelToTest = typeof candidateModel === 'string' && /^[a-zA-Z0-9._:/-]{2,80}$/.test(candidateModel.trim())
+                ? candidateModel.trim()
+                : (this.settings.geminiModel || DEFAULT_GEMINI_MODEL);
             try {
                 const result = await testGeminiConnection({
                     apiKey: keyToTest,
-                    model: this.settings.geminiModel || DEFAULT_GEMINI_MODEL,
+                    model: modelToTest,
                     fetchImpl: this.fetchImpl
                 });
                 if (this.settings.provider === 'gemini') await this.setError(null);
@@ -496,10 +499,13 @@ export class AiFeedService {
             }
         }
         const keyToTest = typeof candidateKey === 'string' && candidateKey.trim() ? candidateKey.trim() : this.apiKey;
+        const modelToTest = typeof candidateModel === 'string' && /^[a-zA-Z0-9._:-]{2,64}$/.test(candidateModel.trim())
+            ? candidateModel.trim()
+            : (this.settings.openaiModel || DEFAULT_OPENAI_MODEL);
         try {
             const result = await testOpenAIConnection({
                 apiKey: keyToTest,
-                model: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
+                model: modelToTest,
                 fetchImpl: this.fetchImpl
             });
             if (this.settings.provider === 'openai') await this.setError(null);

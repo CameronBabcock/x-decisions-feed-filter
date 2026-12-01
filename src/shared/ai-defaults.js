@@ -60,7 +60,7 @@ export const DEFAULT_COMMON_INSTRUCTIONS =
     'If the post has an unseen image, video, or GIF and the caption reads like a joke, meme, reaction, or casual commentary, answer NO.';
 
 export const DEFAULT_AI_RUBRIC = Object.freeze({
-    version: 4,
+    version: 5,
     common_instructions: DEFAULT_COMMON_INSTRUCTIONS,
     signals: [
         {
@@ -68,8 +68,8 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             label: 'Auto-block bait verdict',
             instructions:
                 'Should this account be automatically blocked for posting clear, bad-faith engagement bait, rage bait, outrage/drama farming, clickbait, blatant hollow AI-generated slop, or manipulative slop? ' +
-                'Answer YES (high probability) ONLY when the outer post is unmistakably designed to farm clicks, replies, likes, reposts, or genuine real-world angry outrage — such as explicit interaction prompts ("agree?", "thoughts?", "drop a ...", "unpopular opinion", "reply YES", "comment X for DM"), genuine bad-faith tribal dunking or hostility aimed at provoking angry arguments, fake "BREAKING" hype, low-effort viral farming, or blatantly AI-generated boilerplate/platitude slop with zero real technical or factual merit. ' +
-                'Answer NO for jokes, memes, ironic image/video meme captions, shitposting, playful banter, parody/satire, absurd or edgy comedy, character-trope or comedic quote-tweet riffs, genuine news reporting, concrete technical writeups or engineering posts (even if cleanly structured or AI-assisted), reasoned criticism with specifics, sincere questions, or ordinary personal updates. Blunt profanity, mock hostility, or crude jokes alone are NOT bait. When in doubt, answer NO.',
+                'Answer YES (high probability) ONLY when the outer post is unmistakably designed to farm clicks, replies, likes, reposts, or genuine real-world angry outrage — such as explicit interaction prompts ("agree?", "thoughts?", "drop a ...", "unpopular opinion", "reply YES", "comment X for DM"), genuine bad-faith tribal dunking, bigotry/slur-baiting, or targeted hostility aimed at provoking angry arguments, fake "BREAKING" hype with no real facts, low-effort viral farming, or blatantly AI-generated boilerplate/platitude slop with zero real technical or factual merit. ' +
+                'Answer NO for jokes, memes, fake-quote parody memes, absurd/satirical headlines, video-game humor, ironic image/video meme captions, shitposting, playful or flirty/NSFW banter, character-trope or comedic quote-tweet riffs, quoting someone else\'s wild quote with brief reaction commentary, casual personal AMAs or mutuals intro cards, genuine news/product announcements that state concrete details directly (even with siren emojis or "JUST IN:"), concrete technical writeups or engineering posts (even if cleanly structured or AI-assisted), reasoned criticism with specifics, sincere questions, or ordinary personal updates. Blunt profanity, mock hostility, or crude jokes alone are NOT bait. When in doubt, answer NO.',
             positive_examples: [
                 'Like and reply YES if you agree! Only 1% of people know this!',
                 'Unpopular opinion: coffee is overrated. Drop your hot take below!',
@@ -78,7 +78,7 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             negative_examples: [
                 'Measured p95 latency dropped from 90ms to 25ms after adding a composite index.',
                 'Ironic meme caption over an image or video, such as "so-called free thinkers when the pizza arrives" or a funny pet caption.',
-                'Quoting a comedy setup with an exaggerated, sarcastic, or crude in-character punchline.'
+                'Quoting a comedy setup with an exaggerated, sarcastic, or crude in-character punchline, or sharing a genuine news/product announcement with concrete details.'
             ],
             enabled: true
         },
@@ -86,14 +86,15 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             id: 'engagement_bait',
             label: 'Engagement bait',
             instructions:
-                'Does the outer post primarily farm likes, replies, reposts, bookmarks, or follows through explicit empty interaction requests ("agree?", "thoughts?", "reply YES", "repost if...", "drop your...", "wrong answers only", "name a better...", "unpopular opinion:"), artificial trivia/polls, copy-paste viral prompts, manipulative curiosity gaps, or withholding promised substance ("comment X and I will DM you")? ' +
-                'Only answer YES when the post clearly solicits engagement or uses manipulative farming hooks. Normal jokes, memes, image/video meme captions, shitposts, playful quote-tweet riffs, sincere questions, useful discussions, and clear announcements are NOT engagement bait.',
+                'Does the outer post primarily farm likes, replies, reposts, bookmarks, or follows through explicit empty interaction requests ("agree?", "thoughts?", "reply YES", "repost if...", "drop your...", "wrong answers only", "name a better...", "unpopular opinion:"), artificial trivia/polls, manipulative curiosity gaps, or withholding promised substance ("comment X and I will DM you")? ' +
+                'Only answer YES when the post clearly runs an engagement-farming hook. Normal jokes, memes, image/video meme captions, shitposts, playful quote-tweet riffs, casual personal Q&As / AMAs ("ask me anything while I\'m bored at work"), personal mutuals/intro cards (name/pronouns/hobbies), sincere questions, useful discussions, and clear announcements are NOT engagement bait.',
             positive_examples: [
                 'Like and reply YES and I might reveal the secret everyone needs.',
                 'Wrong answers only: what is this? Drop yours below!'
             ],
             negative_examples: [
                 'Has anyone measured this Postgres index regression? Here is my reproducible test case.',
+                'At work, send me any questions you have for me and I will answer them honestly! #askmeanything',
                 'A funny meme caption paired with a photo or video that does not ask people to reply or like.'
             ],
             enabled: true
@@ -102,15 +103,15 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             id: 'ragebait',
             label: 'Rage bait',
             instructions:
-                'Does the outer post use genuine, real-world bad-faith antagonism, targeted humiliation, tribal dunking, fear-mongering, or manufactured controversy specifically to provoke angry real-world arguments or outrage replies, with little substantive value? ' +
-                'Answer NO for jokes, memes, ironic meme formats (such as playfully calling pets or everyday habits "free thinkers" or "propaganda"), shitposting, obvious sarcasm or parody, fictional/character-trope roleplay, playful riffing on a quoted joke, edgy or profane comedy, casual venting, factual reporting of disturbing events, and reasoned criticism backed by specific facts. Mock hostility, dramatic exaggeration, or crude phrasing used for comedic effect is NOT rage bait. If an unseen image/video could make the caption a harmless joke, answer NO.',
+                'Does the outer post use genuine, real-world bad-faith antagonism, bigotry/slur-baiting, targeted humiliation, tribal dunking, fear-mongering, or manufactured controversy specifically to provoke angry real-world arguments or outrage replies, with little substantive value? ' +
+                'Answer NO for jokes, memes, fake-quote parody memes, video-game humor, ironic meme formats (such as playfully calling pets or everyday habits "free thinkers" or "propaganda"), shitposting, obvious sarcasm or parody, playful/flirty/NSFW banter, fictional/character-trope roleplay, playful riffing on a quoted joke, quoting someone else\'s wild statement with brief reaction commentary, edgy or profane comedy, casual venting, factual reporting of disturbing events, and reasoned criticism backed by specific facts. Mock hostility, dramatic exaggeration, or crude/profane phrasing used for comedic or playful effect is NOT rage bait. If an unseen image/video could make the caption a harmless joke, answer NO.',
             positive_examples: [
                 'Those disgusting idiots are ruining everything. Imagine defending this garbage.'
             ],
             negative_examples: [
                 'This policy is harmful because the published budget figures show these specific shortfalls.',
                 'Ironic meme caption paired with a photo/video joking about pets, food, or everyday habits.',
-                'Mock-hostile or absurd in-character comedy riffing on a quoted meme or joke setup.'
+                'Fake-quote parody meme, video-game joke, playful/flirty banter, or absurd in-character comedy riffing on a quoted joke setup.'
             ],
             enabled: true
         },
@@ -119,14 +120,15 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             label: 'Clickbait & drama farming',
             instructions:
                 'Is the outer post clickbait, drama farming, or low-effort impression-farming slop? ' +
-                'Includes fake "BREAKING:" hype without real facts, sensationalist hooks ("you will not believe what happened next", "this changes everything" with no specifics), staged outrage clips, clout-chasing reply farming, or generic viral thread slop designed solely to harvest impressions. ' +
-                'Original jokes, memes, reaction posts, image/video captions, shitposting, playful quote riffs, and ordinary personal or technical posts are NOT clickbait slop.',
+                'Includes fake or empty "BREAKING:" hype that withholds real facts, sensationalist mystery hooks ("you will not believe what happened next", "this changes everything" with no specifics), staged outrage clips, clout-chasing reply farming, or generic viral thread slop designed solely to harvest impressions. ' +
+                'Actual news, product launches, policy changes, or release announcements that state concrete facts/names/numbers directly in the post are NOT clickbait slop even if they open with "JUST IN:", "BREAKING:", or a siren emoji. Obvious absurd/satirical fake headlines (Onion-style jokes), original memes, reaction posts, image/video captions, shitposting, playful quote riffs, and ordinary personal or technical posts are NOT clickbait slop.',
             positive_examples: [
                 'BREAKING: Huge news coming. You will not believe what happens next! Thread below.',
                 'This ONE trick changed my entire life overnight. Bookmark before it gets deleted!'
             ],
             negative_examples: [
-                'We released v2.4 today with two bug fixes and lower memory usage. Full changelog linked.'
+                'We released v2.4 today with two bug fixes and lower memory usage. Full changelog linked.',
+                'JUST IN: Company X officially launches Product Y with pricing and rollout starting December 1.'
             ],
             enabled: true
         },
@@ -179,12 +181,14 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             id: 'substantive_information',
             label: 'Substantive information',
             instructions:
-                'Does the outer post contribute concrete information, original work, a reasoned argument, useful explanation, specific evidence, or a sincere request for information? Hype, links without substance, or authoritative tone alone do not count.',
+                'Does the outer post contribute concrete factual/technical information, original work, patch notes/data/benchmarks, a reasoned argument, useful explanation, specific evidence, or a concrete technical/research question with real context? ' +
+                'Casual personal chatter, simple personal questions ("is this cute?", "should I change my name?"), jokes, hype, links without substance, or authoritative tone alone do NOT count.',
             positive_examples: [
                 'Measured p95 latency fell from 90ms to 25ms after adding this index; here is the query.'
             ],
             negative_examples: [
-                'Huge news coming. You will not believe what happens next!'
+                'Huge news coming. You will not believe what happens next!',
+                'Is this sweater cute? Or if I change my username will everyone leave?'
             ],
             enabled: true
         }

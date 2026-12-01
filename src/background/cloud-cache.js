@@ -222,12 +222,22 @@ class CloudCacheClient {
             return new Map();
         }
 
+        const validNames = [];
+        for (const username of usernames) {
+            if (typeof username !== 'string') continue;
+            const clean = username.trim().replace(/^@+/, '').toLowerCase();
+            if (/^[a-z0-9_]{1,15}$/.test(clean)) validNames.push(clean);
+        }
+        if (validNames.length === 0) {
+            return new Map();
+        }
+
         // Add to batch (record when this un-flushed batch started, for the max-wait cap)
         if (this.lookupBatch.size === 0) {
             this.lookupBatchFirstAt = Date.now();
         }
-        for (const username of usernames) {
-            this.lookupBatch.add(username.toLowerCase());
+        for (const username of validNames) {
+            this.lookupBatch.add(username);
         }
 
         // Return batched promise - all callers share the same batch result

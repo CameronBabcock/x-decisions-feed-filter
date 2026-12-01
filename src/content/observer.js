@@ -82,7 +82,26 @@ function considerAutoBlock(element, screenName) {
         accountId: match.accountId,
         source: match.source,
         reason: match.reason,
-        recheck: latestFilters => evaluateAutoBlockVerdict(element, screenName, latestFilters)
+        recheck: latestFilters => {
+            if (element.isConnected && element.dataset.xScreenName?.toLowerCase() === screenName.toLowerCase()) {
+                return evaluateAutoBlockVerdict(element, screenName, latestFilters);
+            }
+            if (match.source !== 'xposed-location') return null;
+            if (latestFilters?.settings?.autoBlockLocationMatches !== true) return null;
+            if (isAuthorExempt(screenName, latestFilters.allowedUsers, latestFilters.settings)) return null;
+            const latestInfo = userInfoCache.get(screenName);
+            const latestCountry = effectiveCountry(latestInfo, latestFilters.settings.flagFromDevice);
+            const canonical = canonicalCountry(latestCountry);
+            if (!canonical) return null;
+            const matched = latestFilters.blockedCountries?.has(canonical) ||
+                matchingBlockedRegions(canonical, latestFilters.blockedRegions, latestFilters.settings.regionCountrySelections).length > 0;
+            if (!matched) return null;
+            return {
+                source: 'xposed-location',
+                accountId: observedAccountId(latestInfo, getProfile(screenName)) || match.accountId || '',
+                reason: `Location: ${latestCountry}`
+            };
+        }
     });
 }
 

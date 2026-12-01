@@ -60,7 +60,7 @@ export const CLOUD_CACHE_CONFIG = {
     CONTRIBUTE_DELAY_MS: 10000,  // Delay before contributing; kept under the ~30s MV3 idle window so queued contributions upload before the background suspends
 
     // Timeouts
-    LOOKUP_TIMEOUT_MS: 5000,     // Max time to wait for cloud lookup
+    LOOKUP_TIMEOUT_MS: 8000,     // Max time to wait for cloud lookup (handles worker cold starts)
     CONTRIBUTE_TIMEOUT_MS: 10000, // Max time for contribute request
 
     // Retry settings

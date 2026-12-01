@@ -210,7 +210,10 @@ export function createAutoBlockController({
         if (item.handle && sessionUndone.has(item.handle)) return false;
         if (item.handle && filters?.allowedUsers?.has(item.handle)) return false;
         if (isProtectedByFollow(item.source, item.handle, filters)) return false;
-        if (item.element && !item.element.isConnected) return false;
+        // X's virtual scroller unmounts offscreen tweets while queued blocks wait on the
+        // 1.8s rate-limit interval. Keep already-verified AI and location blocks alive;
+        // only DOM-dependent generic filter blocks require the tweet node to stay attached.
+        if (item.source === 'xposed-filter' && item.element && !item.element.isConnected) return false;
 
         if (item.source === 'xposed-location' && filters.settings.autoBlockLocationMatches !== true) return false;
         if (item.source === 'xposed-filter' && filters.settings.autoBlockAllFilterMatches !== true) return false;

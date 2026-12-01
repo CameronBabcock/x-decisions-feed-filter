@@ -1,6 +1,6 @@
 {
   "name": "x-decisions-feed-filter",
-  "version": "4.6.0",
+  "version": "4.6.1",
   "description": "AI feed filter for X (Twitter) powered by OpenAI (gpt-6-luna) and Google Gemini (gemini-decision-1) Decisions APIs, with one-click & automatic bait account blocking.",
   "type": "module",
   "scripts": {
