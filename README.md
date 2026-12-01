@@ -8,8 +8,8 @@ Browser extension for Chrome, Brave, Edge, and Firefox that scores posts on **X 
 
 - **Choice of Cloud Decisions API (No Local Server Needed)**
   - **OpenAI Decisions API (`POST /v1/decisions`, `gpt-6-luna`):** Fast `0%–100%` probabilistic predicate scoring directly from the extension's background worker.
-  - **Google Gemini Decisions API (`POST /v1beta/decisions`, `gemini-decision-1`):** Fast calibrated **multimodal** `noul` scoring with zero output tokens — optionally sends up to 2 outer-post images alongside tweet text so Gemini judges memes, screenshots, and image-only posts in context (with automatic text-only fallback if an image cannot be fetched).
-  - Both providers cache scores locally in IndexedDB so the same post isn't scored twice.
+  - **Google Gemini Decisions API (`POST /v1beta/decisions`, `gemini-decision-1`):** Fast calibrated **multimodal** `noul` scoring with zero output tokens — optionally sends up to 2 outer-post images alongside tweet text and evaluates dedicated image-only prompts (**Blatant AI-generated image slop** & **Image bait / fake screenshot slop**) on image posts, with automatic text-only fallback if an image cannot be fetched.
+  - Separate calibrated default thresholds for OpenAI (`0.78` collapse / `0.55` flag) and Gemini (`0.66` collapse / `0.45` flag), cached locally in IndexedDB so the same post isn't scored twice.
 - **Tuned for Real Bait & Slop, Not Jokes or Technical Writeups** — Distinguishes genuine engagement farming, outrage/drama farming, clickbait hype, blatant hollow AI-generated slop, and manipulative rhetoric from jokes, memes, shitposts, banter, image captions, and substantive engineering/technical posts (even if cleanly written or AI-assisted).
 - **Three Score Bands (Configurable Thresholds)**
   - **`0% – 54%` (Clean):** Left untouched.

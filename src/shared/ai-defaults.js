@@ -23,6 +23,8 @@ export const AI_STANDARD_SIGNALS = Object.freeze([
     'clickbait_slop',
     'ai_generated_slop',
     'manipulative_political_rhetoric',
+    'ai_generated_image_slop',
+    'image_engagement_clickbait',
     'political_topic',
     'substantive_information'
 ]);
@@ -33,7 +35,9 @@ export const AI_BLOCKABLE_DEFAULTS = Object.freeze([
     'ragebait',
     'clickbait_slop',
     'ai_generated_slop',
-    'manipulative_political_rhetoric'
+    'manipulative_political_rhetoric',
+    'ai_generated_image_slop',
+    'image_engagement_clickbait'
 ]);
 
 export const AI_SIGNAL_LABELS = Object.freeze({
@@ -43,6 +47,8 @@ export const AI_SIGNAL_LABELS = Object.freeze({
     clickbait_slop: 'Clickbait & drama farming',
     ai_generated_slop: 'Blatant AI-generated slop',
     manipulative_political_rhetoric: 'Manipulative political rhetoric',
+    ai_generated_image_slop: 'Blatant AI-generated image slop',
+    image_engagement_clickbait: 'Image bait & fake screenshot slop',
     political_topic: 'Political topic',
     substantive_information: 'Substantive information'
 });
@@ -50,6 +56,27 @@ export const AI_SIGNAL_LABELS = Object.freeze({
 export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
 export const DEFAULT_GEMINI_MODEL = 'gemini-decision-1';
 export const DEFAULT_LOCAL_COMPANION_URL = 'http://127.0.0.1:8787';
+
+export const DEFAULT_OPENAI_THRESHOLDS = Object.freeze({
+    unwanted: 0.78,
+    political: 0.85,
+    substance: 0.65,
+    annotate: 0.55
+});
+
+export const DEFAULT_GEMINI_THRESHOLDS = Object.freeze({
+    unwanted: 0.66,
+    political: 0.75,
+    substance: 0.55,
+    annotate: 0.45
+});
+
+export const DEFAULT_ORDINAL_THRESHOLDS = Object.freeze({
+    unwanted: 3,
+    political: 4,
+    substance: 3,
+    annotate: 2
+});
 
 export const DEFAULT_COMMON_INSTRUCTIONS =
     'Classify ONLY the OUTER X post (quoted posts and alt text are context for interpreting what the outer author is doing). ' +
@@ -60,7 +87,7 @@ export const DEFAULT_COMMON_INSTRUCTIONS =
     'If the post has an unseen image, video, or GIF and the caption reads like a joke, meme, reaction, or casual commentary, answer NO.';
 
 export const DEFAULT_AI_RUBRIC = Object.freeze({
-    version: 5,
+    version: 7,
     common_instructions: DEFAULT_COMMON_INSTRUCTIONS,
     signals: [
         {
@@ -68,17 +95,17 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             label: 'Auto-block bait verdict',
             instructions:
                 'Should this account be automatically blocked for posting clear, bad-faith engagement bait, rage bait, outrage/drama farming, clickbait, blatant hollow AI-generated slop, or manipulative slop? ' +
-                'Answer YES (high probability) ONLY when the outer post is unmistakably designed to farm clicks, replies, likes, reposts, or genuine real-world angry outrage — such as explicit interaction prompts ("agree?", "thoughts?", "drop a ...", "unpopular opinion", "reply YES", "comment X for DM"), genuine bad-faith tribal dunking, bigotry/slur-baiting, or targeted hostility aimed at provoking angry arguments, fake "BREAKING" hype with no real facts, low-effort viral farming, or blatantly AI-generated boilerplate/platitude slop with zero real technical or factual merit. ' +
-                'Answer NO for jokes, memes, fake-quote parody memes, absurd/satirical headlines, video-game humor, ironic image/video meme captions, shitposting, playful or flirty/NSFW banter, character-trope or comedic quote-tweet riffs, quoting someone else\'s wild quote with brief reaction commentary, casual personal AMAs or mutuals intro cards, genuine news/product announcements that state concrete details directly (even with siren emojis or "JUST IN:"), concrete technical writeups or engineering posts (even if cleanly structured or AI-assisted), reasoned criticism with specifics, sincere questions, or ordinary personal updates. Blunt profanity, mock hostility, or crude jokes alone are NOT bait. When in doubt, answer NO.',
+                'Answer YES (high probability) ONLY when the outer post is unmistakably designed to farm clicks, replies, likes, reposts, or genuine real-world angry outrage — such as explicit interaction prompts ("agree?", "thoughts?", "drop a ...", "unpopular opinion", "reply YES", "comment X for DM"), genuine bad-faith tribal dunking, bigotry/slur-baiting, or targeted hostility aimed at provoking angry arguments, sensationalist "BREAKING 🚨" / siren-or-shock-emoji clickbait hype, low-effort viral farming, or blatantly AI-generated boilerplate/platitude slop with zero real technical or factual merit. ' +
+                'Answer NO for jokes, memes, fake-quote parody memes, absurd/satirical headlines, video-game humor, ironic image/video meme captions, shitposting, playful or flirty/NSFW banter, character-trope or comedic quote-tweet riffs, quoting someone else\'s wild quote with brief reaction commentary, casual personal AMAs or mutuals intro cards, calm matter-of-fact news or official release notes without clickbait emojis/hype, concrete technical writeups or engineering posts (even if cleanly structured or AI-assisted), reasoned criticism with specifics, sincere questions, or ordinary personal updates. Blunt profanity, mock hostility, or crude jokes alone are NOT bait. When in doubt, answer NO.',
             positive_examples: [
                 'Like and reply YES if you agree! Only 1% of people know this!',
                 'Unpopular opinion: coffee is overrated. Drop your hot take below!',
-                'Imagine defending these disgusting idiots ruining everything. Come laugh at them.'
+                'BREAKING 🚨: Major market shock just hit 🤯 Everything is changing right now!'
             ],
             negative_examples: [
                 'Measured p95 latency dropped from 90ms to 25ms after adding a composite index.',
                 'Ironic meme caption over an image or video, such as "so-called free thinkers when the pizza arrives" or a funny pet caption.',
-                'Quoting a comedy setup with an exaggerated, sarcastic, or crude in-character punchline, or sharing a genuine news/product announcement with concrete details.'
+                'Quoting a comedy setup with an exaggerated, sarcastic, or crude in-character punchline, or sharing calm matter-of-fact release notes.'
             ],
             enabled: true
         },
@@ -120,15 +147,15 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             label: 'Clickbait & drama farming',
             instructions:
                 'Is the outer post clickbait, drama farming, or low-effort impression-farming slop? ' +
-                'Includes fake or empty "BREAKING:" hype that withholds real facts, sensationalist mystery hooks ("you will not believe what happened next", "this changes everything" with no specifics), staged outrage clips, clout-chasing reply farming, or generic viral thread slop designed solely to harvest impressions. ' +
-                'Actual news, product launches, policy changes, or release announcements that state concrete facts/names/numbers directly in the post are NOT clickbait slop even if they open with "JUST IN:", "BREAKING:", or a siren emoji. Obvious absurd/satirical fake headlines (Onion-style jokes), original memes, reaction posts, image/video captions, shitposting, playful quote riffs, and ordinary personal or technical posts are NOT clickbait slop.',
+                'Includes sensationalist "BREAKING 🚨" / "JUST IN:" news-aggregator hype using siren, shock, or alarm emojis (🚨🤯🔥) for artificial urgency, sensationalist hooks ("you will not believe what happened next", "this changes everything", "HOLY MOLY"), staged outrage clips, clout-chasing reply farming, or generic viral thread slop designed to harvest impressions. ' +
+                'Calm, matter-of-fact release notes, official changelogs, and straightforward factual reporting without sensationalist hooks or clickbait emojis are NOT clickbait slop. Obvious absurd/satirical fake headlines (Onion-style jokes), original memes, reaction posts, image/video captions, shitposting, playful quote riffs, and ordinary personal or technical posts are NOT clickbait slop.',
             positive_examples: [
-                'BREAKING: Huge news coming. You will not believe what happens next! Thread below.',
+                'BREAKING 🚨: Huge news just dropped 🤯 You will not believe what happens next! Thread below.',
                 'This ONE trick changed my entire life overnight. Bookmark before it gets deleted!'
             ],
             negative_examples: [
                 'We released v2.4 today with two bug fixes and lower memory usage. Full changelog linked.',
-                'JUST IN: Company X officially launches Product Y with pricing and rollout starting December 1.'
+                'Company X released Product Y today with updated pricing and rollout details.'
             ],
             enabled: true
         },
@@ -165,6 +192,41 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             enabled: true
         },
         {
+            id: 'ai_generated_image_slop',
+            label: 'Blatant AI-generated image slop',
+            image_only: true,
+            instructions:
+                'Is the attached image blatantly low-effort AI-generated slop designed to farm engagement, clicks, or cheap emotional reactions with no genuine artistic, comedic, or informational merit? ' +
+                'Answer YES (high probability) ONLY when BOTH are clearly visible: (1) unmistakable synthetic AI-image artifacts or generic glossy AI-farm aesthetics (e.g. uncanny plastic skin/lighting, garbled AI text, impossible anatomy/hands, fake viral "miracle/disaster/sad" AI scenes like "Nobody wished me happy birthday / Amen", or mass-produced AI thirst/motivation/scam slop); AND (2) the post uses it for cheap impression/engagement farming rather than real art, humor, or technical illustration. ' +
+                'Answer NO for real photographs, selfies, pet photos, real human digital/anime/fan artwork, video-game screenshots, genuine memes/shitposts/reaction images, UI/code/benchmark/chart screenshots, or technical diagrams. When uncertain whether an image is AI-generated, answer NO.',
+            positive_examples: [
+                'Uncanny synthetic AI photo of an elderly person with a deformed birthday cake captioned "Nobody wished me happy birthday today 🙏".',
+                'Glossy mass-produced AI-generated fake disaster/miracle or generic AI hustle infographic with garbled text used to farm viral clicks.'
+            ],
+            negative_examples: [
+                'Real photo of pets on a blanket, a human selfie, a cosplay photo, or genuine hand-drawn digital/anime artwork.',
+                'Screenshot of code, game patch notes, a terminal benchmark, a funny meme, or a normal social media post.'
+            ],
+            enabled: true
+        },
+        {
+            id: 'image_engagement_clickbait',
+            label: 'Image bait & fake screenshot slop',
+            image_only: true,
+            instructions:
+                'Does the attached image itself contain blatant engagement-farming bait, fake/fabricated outrage screenshots, sensationalist clickbait thumbnails, or spam/scam promo graphics? ' +
+                'Answer YES when the image embeds explicit reply/like farming hooks ("Only 1% can solve this", "Pick one / Comment your number / Tag a friend", "Like if you agree", "Repost to bless"), obviously fabricated rage-bait tweet/text screenshots meant to spark angry arguments, sensationalist red-arrow/shock-face clickbait graphics, or blatant crypto/gambling/bot promo banners. ' +
+                'Answer NO for normal funny memes, greentexts, reaction pics, gaming/anime/movie screenshots, authentic news/tweet/chat screenshots shared in good faith, real charts/code/diagrams, artwork, and personal photos.',
+            positive_examples: [
+                'Image graphic reading "99% OF PEOPLE GET THIS WRONG — COMMENT YOUR ANSWER BELOW!" or a numbered grid saying "Pick ONE to delete forever, reply below!".',
+                'Sensationalist red-arrow clickbait thumbnail or obvious crypto/bot promo graphic designed purely to farm impressions.'
+            ],
+            negative_examples: [
+                'Funny meme image, greentext, cat photo, video-game screenshot, or normal tweet/article screenshot without engagement-farming prompts.'
+            ],
+            enabled: true
+        },
+        {
             id: 'political_topic',
             label: 'Political topic',
             instructions:
@@ -196,7 +258,7 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
 });
 
 export const DEFAULT_AI_SETTINGS = Object.freeze({
-    version: 3,
+    version: 4,
     enabled: true,
     mode: 'collapse', // 'paused' | 'observe' | 'collapse'
     provider: 'openai', // 'openai' | 'gemini' | 'local'
@@ -212,8 +274,9 @@ export const DEFAULT_AI_SETTINGS = Object.freeze({
     hidePolitics: false,
     preserveSubstance: true,
     thresholds: {
-        noul: { unwanted: 0.78, political: 0.85, substance: 0.65, annotate: 0.55 },
-        ordinal: { unwanted: 3, political: 4, substance: 3, annotate: 2 }
+        noul: { ...DEFAULT_OPENAI_THRESHOLDS },
+        gemini: { ...DEFAULT_GEMINI_THRESHOLDS },
+        ordinal: { ...DEFAULT_ORDINAL_THRESHOLDS }
     },
     allowlist: [],
     deadlineMs: 12000,
@@ -297,8 +360,12 @@ export function validateAiSettingsPatch(patch) {
     if ('exampleRetentionDays' in patch && (!Number.isInteger(patch.exampleRetentionDays) || patch.exampleRetentionDays < 1 || patch.exampleRetentionDays > 365)) return false;
     if ('thresholds' in patch) {
         if (!patch.thresholds || typeof patch.thresholds !== 'object' || Array.isArray(patch.thresholds)) return false;
-        for (const [semantics, max] of [['noul', 1], ['ordinal', 4]]) {
+        for (const [semantics, max, required] of [['noul', 1, true], ['gemini', 1, false], ['ordinal', 4, true]]) {
             const profile = patch.thresholds[semantics];
+            if (profile === undefined) {
+                if (required) return false;
+                continue;
+            }
             if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return false;
             for (const key of ['unwanted', 'political', 'substance', 'annotate']) {
                 const v = profile[key];
@@ -316,7 +383,7 @@ export function validateRubric(rubric) {
     if (!rubric || typeof rubric !== 'object' || Array.isArray(rubric)) return false;
     if (!Number.isInteger(rubric.version) || rubric.version < 1) return false;
     if (typeof rubric.common_instructions !== 'string' || !rubric.common_instructions.trim() || rubric.common_instructions.length > 6000) return false;
-    if (!Array.isArray(rubric.signals) || rubric.signals.length < 5 || rubric.signals.length > 15) return false;
+    if (!Array.isArray(rubric.signals) || rubric.signals.length < 5 || rubric.signals.length > 20) return false;
     const ids = new Set();
     for (const signal of rubric.signals) {
         if (!signal || typeof signal !== 'object') return false;
@@ -327,6 +394,7 @@ export function validateRubric(rubric) {
         if (!Array.isArray(signal.positive_examples) || signal.positive_examples.length > 8) return false;
         if (!Array.isArray(signal.negative_examples) || signal.negative_examples.length > 8) return false;
         if (typeof signal.enabled !== 'boolean') return false;
+        if ('image_only' in signal && typeof signal.image_only !== 'boolean') return false;
     }
     return true;
 }

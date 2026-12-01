@@ -4,7 +4,12 @@
  */
 import browserAPI from '../shared/browser-api.js';
 import { MESSAGE_TYPES } from '../shared/constants.js';
-import { AI_SIGNAL_LABELS, AI_STANDARD_SIGNALS } from '../shared/ai-defaults.js';
+import {
+    AI_SIGNAL_LABELS,
+    AI_STANDARD_SIGNALS,
+    DEFAULT_GEMINI_THRESHOLDS,
+    DEFAULT_OPENAI_THRESHOLDS
+} from '../shared/ai-defaults.js';
 import { fingerprintPost } from '../shared/ai-hash.js';
 import { dialogIcon } from '../content/dialog-icons.js';
 
@@ -42,9 +47,12 @@ function formatError(code, detail = '', provider = 'openai') {
     return detail ? `${base} (${detail})` : base;
 }
 
-async function buildSamplePost(text, quoteText) {
+async function buildSamplePost(text, quoteText, imageUrl = '') {
     const cleanText = text.trim();
     const cleanQuote = quoteText.trim();
+    const cleanImage = imageUrl.trim();
+    const imageUrls = cleanImage ? [cleanImage] : [];
+    const mediaOnly = !cleanText && !cleanQuote && imageUrls.length > 0;
     const post = {
         schema_version: '1',
         platform: 'x',
@@ -53,18 +61,19 @@ async function buildSamplePost(text, quoteText) {
         text: cleanText,
         quote: cleanQuote ? { text: cleanQuote, language: 'en' } : null,
         parent: null,
-        attachment_kinds: [],
+        attachment_kinds: imageUrls.length ? ['image'] : [],
+        ...(imageUrls.length ? { image_urls: imageUrls } : {}),
         alt_text: [],
         reply: false,
         repost: false,
         language: 'en',
         flags: {
             truncated: false,
-            extraction_incomplete: !cleanText && !cleanQuote,
+            extraction_incomplete: !cleanText && !cleanQuote && !imageUrls.length,
             missing_context: false,
             ambiguous_quote: false,
             unsupported_language: false,
-            media_only: false
+            media_only: mediaOnly
         },
         extraction_version: '1',
         input_hash: ''
@@ -104,6 +113,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
     let testResult = null;
     let testOuterText = '';
     let testQuoteText = '';
+    let testImageUrl = '';
     let destroyed = false;
 
     function setFeedback(message, tone = 'info') {
@@ -571,7 +581,10 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
 
         // Categories checkboxes
         const catBlock = el('div', 'ai-field-block');
-        catBlock.append(el('span', 'option-label', 'Signals that trigger collapsing & auto-blocking'));
+        catBlock.append(
+            el('span', 'option-label', 'Signals that trigger collapsing & auto-blocking'),
+            el('p', 'section-hint', 'Signals tagged "Image · Gemini" run automatically on posts with attached images when using Google Gemini multimodal (skipped on text-only posts and OpenAI).')
+        );
         const catGrid = el('div', 'ai-check-grid');
         const selectableSignals = rubricDraft.signals.filter(s =>
             s.enabled && s.id !== 'political_topic' && s.id !== 'substantive_information'
@@ -588,16 +601,42 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                     : draft.categories.filter(id => id !== sig.id);
             });
             item.append(cb, el('span', '', sig.label || titleFor(sig.id)));
+            if (sig.image_only) item.append(el('span', 'ai-pill', 'Image · Gemini'));
             catGrid.append(item);
         }
         catBlock.append(catGrid);
         prefGroup.append(catBlock);
 
-        // Thresholds (0..1 for OpenAI Decisions / Jeb)
+        // Provider-specific Thresholds (OpenAI vs Gemini have separate calibrated defaults)
+        const isGemini = draft.provider === 'gemini';
+        const threshKey = isGemini ? 'gemini' : 'noul';
+        const defaultThresh = isGemini ? DEFAULT_GEMINI_THRESHOLDS : DEFAULT_OPENAI_THRESHOLDS;
+        if (!draft.thresholds[threshKey]) {
+            draft.thresholds[threshKey] = { ...defaultThresh };
+        }
+        const activeThresholds = draft.thresholds[threshKey];
         const threshBlock = el('div', 'ai-field-block');
+        const threshHeader = el('div', 'ai-field-header');
+        threshHeader.append(
+            el('span', 'option-label', isGemini
+                ? 'Probability Thresholds — Google Gemini (0.00 – 1.00)'
+                : 'Probability Thresholds — OpenAI (0.00 – 1.00)'),
+            (() => {
+                const resetBtn = el('button', 'btn btn-secondary', 'Reset to Provider Defaults');
+                resetBtn.type = 'button';
+                resetBtn.disabled = busy;
+                resetBtn.addEventListener('click', () => {
+                    draft.thresholds[threshKey] = { ...defaultThresh };
+                    render();
+                });
+                return resetBtn;
+            })()
+        );
         threshBlock.append(
-            el('span', 'option-label', 'Probability Thresholds (0.00 – 1.00)'),
-            el('p', 'section-hint', 'Lower "Auto-block / Collapse" catches more bait; higher is stricter. Default 0.78 catches clear engagement & rage bait while leaving normal posts alone.')
+            threshHeader,
+            el('p', 'section-hint', isGemini
+                ? `Gemini (gemini-decision-1) uses smoother calibrated probabilities — its own defaults are Collapse ${defaultThresh.unwanted.toFixed(2)}, Flag ${defaultThresh.annotate.toFixed(2)}, Substance ${defaultThresh.substance.toFixed(2)}, Political ${defaultThresh.political.toFixed(2)}. Saved separately from OpenAI.`
+                : `OpenAI (gpt-6-luna) pushes probabilities closer to 0 or 1 — its own defaults are Collapse ${defaultThresh.unwanted.toFixed(2)}, Flag ${defaultThresh.annotate.toFixed(2)}, Substance ${defaultThresh.substance.toFixed(2)}, Political ${defaultThresh.political.toFixed(2)}. Saved separately from Gemini.`)
         );
         const threshGrid = el('div', 'ai-thresh-grid');
         for (const [key, label] of [
@@ -613,11 +652,11 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             num.min = '0';
             num.max = '1';
             num.step = '0.01';
-            num.value = String(draft.thresholds.noul[key]);
+            num.value = String(activeThresholds[key]);
             num.disabled = busy;
             num.addEventListener('input', () => {
                 const v = Number(num.value);
-                if (Number.isFinite(v)) draft.thresholds.noul[key] = v;
+                if (Number.isFinite(v)) activeThresholds[key] = v;
             });
             wrap.append(num);
             threshGrid.append(wrap);
@@ -687,9 +726,12 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             const isBuiltin = AI_STANDARD_SIGNALS.includes(signal.id);
             const details = el('details', 'ai-rubric-signal');
             const summary = el('summary', 'ai-rubric-summary');
+            const badgeText = isBuiltin
+                ? (signal.image_only ? 'Standard · Image (Gemini)' : 'Standard')
+                : `${signal.enabled ? 'Custom · On' : 'Custom · Off'}${signal.image_only ? ' · Image' : ''}`;
             summary.append(
                 el('span', '', signal.label || signal.id),
-                el('span', 'ai-pill', isBuiltin ? 'Standard' : (signal.enabled ? 'Custom · On' : 'Custom · Off'))
+                el('span', 'ai-pill', badgeText)
             );
             details.append(summary);
 
@@ -703,6 +745,15 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                 enCb.addEventListener('change', () => { signal.enabled = enCb.checked; });
                 enLbl.append(enCb, el('span', '', 'Evaluate this custom signal'));
                 body.append(enLbl);
+
+                const imgLbl = el('label', 'ai-check-item');
+                const imgCb = document.createElement('input');
+                imgCb.type = 'checkbox';
+                imgCb.checked = Boolean(signal.image_only);
+                imgCb.disabled = busy;
+                imgCb.addEventListener('change', () => { signal.image_only = imgCb.checked; });
+                imgLbl.append(imgCb, el('span', '', 'Image-only prompt (run only when Gemini multimodal attaches post images)'));
+                body.append(imgLbl);
             }
 
             const lblInput = el('input', 'ai-input');
@@ -754,7 +805,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         const rubricActions = el('div', 'ai-actions-row');
         const addCustomBtn = el('button', 'btn btn-secondary', 'Add Custom Signal');
         addCustomBtn.type = 'button';
-        addCustomBtn.disabled = busy || rubricDraft.signals.length >= 15;
+        addCustomBtn.disabled = busy || rubricDraft.signals.length >= 20;
         addCustomBtn.addEventListener('click', () => {
             rubricDraft.signals.push({
                 id: 'custom_' + Math.random().toString(36).slice(2, 10),
@@ -828,16 +879,24 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         quoteTa.disabled = busy;
         quoteTa.addEventListener('input', () => { testQuoteText = quoteTa.value; });
 
+        const imgUrlInput = el('input', 'ai-input');
+        imgUrlInput.type = 'url';
+        imgUrlInput.placeholder = 'Optional X image URL (https://pbs.twimg.com/media/...) for Gemini multimodal';
+        imgUrlInput.value = testImageUrl;
+        imgUrlInput.disabled = busy;
+        imgUrlInput.addEventListener('input', () => { testImageUrl = imgUrlInput.value; });
+
         const testBtn = el('button', 'btn btn-primary', testBtnLabel);
         testBtn.type = 'button';
         testBtn.disabled = busy;
         testBtn.addEventListener('click', () => {
-            if (!testOuterText.trim() && !testQuoteText.trim()) {
-                setFeedback('Enter some post text to test.', 'error');
+            const useImg = draft.provider === 'gemini' ? testImageUrl.trim() : '';
+            if (!testOuterText.trim() && !testQuoteText.trim() && !useImg) {
+                setFeedback('Enter some post text (or a pbs.twimg.com image URL under Gemini) to test.', 'error');
                 return;
             }
             void withBusy(async () => {
-                const post = await buildSamplePost(testOuterText, testQuoteText);
+                const post = await buildSamplePost(testOuterText, testQuoteText, useImg);
                 const answer = await browserAPI.runtime.sendMessage({
                     type: MESSAGE_TYPES.AI_TEST_POST,
                     payload: { post }
@@ -851,10 +910,17 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             el('span', 'ai-mini-label', 'Outer post text'),
             outerTa,
             el('span', 'ai-mini-label', 'Quoted post (optional)'),
-            quoteTa,
-            el('div', 'ai-actions-row')
+            quoteTa
         );
-        testGroup.lastElementChild.append(testBtn);
+        if (draft.provider === 'gemini') {
+            testGroup.append(
+                el('span', 'ai-mini-label', 'Image URL (optional · Gemini multimodal)'),
+                imgUrlInput
+            );
+        }
+        const testActionRow = el('div', 'ai-actions-row');
+        testActionRow.append(testBtn);
+        testGroup.append(testActionRow);
 
         if (testResult) {
             const out = el('div', 'ai-test-result');

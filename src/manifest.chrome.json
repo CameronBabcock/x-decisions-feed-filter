@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "X-Posed + AI Feed Filter",
-  "version": "4.6.1",
+  "version": "4.7.0",
   "description": "AI feed filter for X powered by OpenAI (gpt-6-luna) and Google Gemini (gemini-decision-1) Decisions APIs, with one-click & automatic bait blocking.",
   
   "icons": {

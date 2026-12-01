@@ -10,6 +10,7 @@ import {
     DEFAULT_AI_RUBRIC,
     DEFAULT_AI_SETTINGS,
     DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_THRESHOLDS,
     DEFAULT_OPENAI_MODEL,
     EMPTY_AI_STATS,
     cloneDefaultAiSettings,
@@ -159,11 +160,27 @@ export class AiFeedService {
 
                 if (data[AI_STORAGE_KEYS.SETTINGS] && typeof data[AI_STORAGE_KEYS.SETTINGS] === 'object') {
                     const saved = data[AI_STORAGE_KEYS.SETTINGS];
-                    const merged = { ...cloneDefaultAiSettings(), ...saved };
+                    const defaults = cloneDefaultAiSettings();
+                    const merged = {
+                        ...defaults,
+                        ...saved,
+                        thresholds: {
+                            ...defaults.thresholds,
+                            ...(saved.thresholds && typeof saved.thresholds === 'object' ? saved.thresholds : {})
+                        }
+                    };
+                    if (!merged.thresholds.gemini) {
+                        merged.thresholds.gemini = { ...DEFAULT_GEMINI_THRESHOLDS };
+                    }
                     const prevVersion = Number.isInteger(saved.version) ? saved.version : 1;
                     if (prevVersion < DEFAULT_AI_SETTINGS.version) {
-                        if (Array.isArray(merged.categories) && !merged.categories.includes('ai_generated_slop')) {
-                            merged.categories = [...merged.categories, 'ai_generated_slop'];
+                        if (Array.isArray(merged.categories)) {
+                            const toAdd = [];
+                            if (prevVersion < 3) toAdd.push('ai_generated_slop');
+                            if (prevVersion < 4) toAdd.push('ai_generated_image_slop', 'image_engagement_clickbait');
+                            for (const id of toAdd) {
+                                if (!merged.categories.includes(id)) merged.categories = [...merged.categories, id];
+                            }
                         }
                         merged.version = DEFAULT_AI_SETTINGS.version;
                         await this.storage.set({ [AI_STORAGE_KEYS.SETTINGS]: merged });
@@ -339,7 +356,10 @@ export class AiFeedService {
 
     async recordEvaluation(entry) {
         return this._enqueueWrite(async () => {
-            this.recentEvals = [entry, ...this.recentEvals].slice(0, 50);
+            const filtered = entry?.statusId
+                ? this.recentEvals.filter(existing => existing?.statusId !== entry.statusId)
+                : this.recentEvals;
+            this.recentEvals = [entry, ...filtered].slice(0, 50);
             await this.storage.set({ [AI_STORAGE_KEYS.RECENT_EVALS]: this.recentEvals });
         });
     }
@@ -555,7 +575,8 @@ export class AiFeedService {
                 instructions: s.instructions.trim(),
                 positive_examples: (s.positive_examples || []).map(x => String(x).trim()).filter(Boolean).slice(0, 8),
                 negative_examples: (s.negative_examples || []).map(x => String(x).trim()).filter(Boolean).slice(0, 8),
-                enabled: Boolean(s.enabled)
+                enabled: Boolean(s.enabled),
+                ...(s.image_only ? { image_only: true } : {})
             }))
         };
         if (this.settings.provider === 'local' && this.localToken && this.localCapabilities?.rubric_hash) {

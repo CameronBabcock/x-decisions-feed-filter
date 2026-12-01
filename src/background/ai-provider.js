@@ -37,7 +37,7 @@ export function formatPostForDecisions(post, { imagesAttached = false } = {}) {
 
     const unseenMedia = (post.attachment_kinds || []).filter(k => k === 'image' || k === 'video' || k === 'gif');
     if (imagesAttached) {
-        sections.push('Media note: The outer post image attachment(s) are included alongside this text — evaluate the text and image(s) together in full context.');
+        sections.push('Media note: The outer post image attachment(s) are included alongside this text — inspect both the text and all visual details or text embedded inside the image(s) together. Distinguish real memes, artwork, gaming/code screenshots, and personal photos from image-embedded engagement bait, fake outrage screenshots, or blatant AI-generated image slop.');
     } else if (unseenMedia.length && (!Array.isArray(post.alt_text) || !post.alt_text.length)) {
         sections.push(`Media note: This post has an attached ${unseenMedia.join('/')} that is NOT shown here (often a meme, pet/personal photo, artwork, or reaction clip). Do not assume hostility or bait if the caption fits a joke or photo.`);
     }
@@ -58,11 +58,12 @@ export function formatPostForDecisions(post, { imagesAttached = false } = {}) {
 }
 
 /** Build OpenAI Decisions API predicate questions from the active rubric. */
-export function buildDecisionQuestions(rubric) {
+export function buildDecisionQuestions(rubric, { includeImageOnly = false } = {}) {
     const common = (rubric.common_instructions || '').trim();
     const out = [];
     for (const signal of rubric.signals || []) {
         if (!signal.enabled) continue;
+        if (signal.image_only && !includeImageOnly) continue;
         const parts = [];
         if (common) parts.push(common);
         parts.push(signal.instructions.trim());
@@ -322,9 +323,9 @@ function safePublicImageUrls(post) {
 }
 
 /** Build Gemini Decisions API `questions` dictionary (`type: "noul"`). */
-export function buildGeminiDecisionQuestions(rubric) {
+export function buildGeminiDecisionQuestions(rubric, { includeImageOnly = false } = {}) {
     const questions = {};
-    for (const q of buildDecisionQuestions(rubric)) {
+    for (const q of buildDecisionQuestions(rubric, { includeImageOnly })) {
         questions[q.name] = {
             type: 'noul',
             instructions: q.instructions
@@ -379,8 +380,11 @@ export async function classifyWithGemini({
     if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
         throw new AiProviderError('missing_api_key');
     }
-    const questions = buildGeminiDecisionQuestions(rubric);
-    const questionIds = Object.keys(questions);
+
+    const built = buildGeminiDecisionInput(post, { includeImages });
+    let usedImages = built.usedImages;
+    let questions = buildGeminiDecisionQuestions(rubric, { includeImageOnly: usedImages });
+    let questionIds = Object.keys(questions);
     if (!questionIds.length) {
         throw new AiProviderError('empty_rubric');
     }
@@ -388,7 +392,7 @@ export async function classifyWithGemini({
     const requestId = crypto.randomUUID();
     const started = Date.now();
 
-    const executeRequest = async (inputPayload, timeoutMs) => {
+    const executeRequest = async (inputPayload, questionMap, timeoutMs) => {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         const timeoutId = controller ? setTimeout(() => controller.abort(), Math.max(1000, timeoutMs)) : null;
         let response;
@@ -406,7 +410,7 @@ export async function classifyWithGemini({
                 body: JSON.stringify({
                     model,
                     input: inputPayload,
-                    questions
+                    questions: questionMap
                 })
             });
         } catch (error) {
@@ -429,18 +433,21 @@ export async function classifyWithGemini({
         return { response, data };
     };
 
-    const built = buildGeminiDecisionInput(post, { includeImages });
-    let usedImages = built.usedImages;
-    let { response, data } = await executeRequest(built.input, deadlineMs);
+    let { response, data } = await executeRequest(built.input, questions, deadlineMs);
 
-    // If an external Twitter image URL couldn't be fetched by Gemini, retry text-only when text exists.
+    // If an external Twitter image URL couldn't be fetched by Gemini, retry text-only without image-only questions.
     const hasTextContext = Boolean(post.text || post.quote?.text || (post.alt_text && post.alt_text.length));
     if (!response.ok && usedImages && (response.status === 400 || response.status === 422) && hasTextContext) {
         const msg = readGeminiErrorMessage(data, response.status);
         if (!isGeminiAuthError(response.status, msg)) {
             const remaining = Math.max(1500, deadlineMs - (Date.now() - started));
             usedImages = false;
-            ({ response, data } = await executeRequest(formatPostForDecisions(post), remaining));
+            questions = buildGeminiDecisionQuestions(rubric, { includeImageOnly: false });
+            questionIds = Object.keys(questions);
+            if (!questionIds.length) {
+                throw new AiProviderError('empty_rubric');
+            }
+            ({ response, data } = await executeRequest(formatPostForDecisions(post), questions, remaining));
         }
     }
 

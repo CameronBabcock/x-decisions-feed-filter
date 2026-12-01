@@ -43,7 +43,11 @@ export function decidePost(post, scores, settings, context = {}) {
         return preserve('invalid_scores');
     }
 
-    const profile = settings.thresholds?.[scores.semantics];
+    const profile = scores.semantics === 'ordinal'
+        ? settings.thresholds?.ordinal
+        : scores.provider === 'gemini'
+            ? (settings.thresholds?.gemini || settings.thresholds?.noul)
+            : settings.thresholds?.noul;
     if (!profile) return preserve('invalid_thresholds');
 
     const score = id => scores.signals[id];

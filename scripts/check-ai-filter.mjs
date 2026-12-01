@@ -206,12 +206,20 @@ assert.equal(textOnlyMediaDecision.action, 'show', 'Text-only provider skips med
 assert.ok(textOnlyMediaDecision.limitations.includes('media_only'));
 const multimodalMediaDecision = decidePost(
     imageOnlyPost,
-    makeScores(imageOnlyPost, { engagement_bait: 0.95 }, { provider: 'gemini', multimodal: true }),
+    makeScores(imageOnlyPost, { ai_generated_image_slop: 0.72 }, { provider: 'gemini', multimodal: true }),
     settings
 );
-assert.equal(multimodalMediaDecision.action, 'collapse', 'Multimodal Gemini evaluates media-only image posts');
+assert.equal(multimodalMediaDecision.action, 'collapse', 'Multimodal Gemini evaluates media-only image posts with image-only signals and Gemini thresholds');
 assert.equal(multimodalMediaDecision.shouldBlockAccount, true);
-console.log('✓ AI policy: engagement bait, rage bait, AI slop, politics non-block, substance, follow & multimodal media_only');
+
+// Provider-specific thresholds: 0.70 annotates under OpenAI (0.78 default) but collapses + auto-blocks under Gemini (0.66 default)
+const openaiBorderline = decidePost(ragePost, makeScores(ragePost, { ragebait: 0.70 }, { provider: 'openai' }), settings);
+assert.equal(openaiBorderline.action, 'annotate', '0.70 ragebait stays in OpenAI annotate band (<0.78)');
+assert.equal(openaiBorderline.shouldBlockAccount, false);
+const geminiBorderline = decidePost(ragePost, makeScores(ragePost, { ragebait: 0.70 }, { provider: 'gemini' }), settings);
+assert.equal(geminiBorderline.action, 'collapse', '0.70 ragebait collapses under Gemini calibrated threshold (>=0.66)');
+assert.equal(geminiBorderline.shouldBlockAccount, true);
+console.log('✓ AI policy: engagement bait, rage bait, AI slop, politics non-block, substance, follow, per-provider thresholds & multimodal image signals');
 
 // 2. OpenAI Decisions API formatting & request/response parsing
 const formatted = formatPostForDecisions(await makePost('Thoughts? 👇', {
@@ -274,9 +282,12 @@ await assert.rejects(
 );
 console.log('✓ OpenAI Decisions API (gpt-6-luna) formatting, request, parsing, and error handling');
 
-// 2b. Google Gemini Decisions API (gemini-decision-1) multimodal formatting, fallback, and error handling
-const geminiQs = buildGeminiDecisionQuestions(DEFAULT_AI_RUBRIC);
-assert.equal(Object.keys(geminiQs).length, 8);
+// 2b. Google Gemini Decisions API (gemini-decision-1) multimodal formatting, image-only prompts, fallback, and error handling
+const geminiTextQs = buildGeminiDecisionQuestions(DEFAULT_AI_RUBRIC, { includeImageOnly: false });
+assert.equal(Object.keys(geminiTextQs).length, 8, 'Text-only Gemini questions omit image_only signals');
+const geminiQs = buildGeminiDecisionQuestions(DEFAULT_AI_RUBRIC, { includeImageOnly: true });
+assert.equal(Object.keys(geminiQs).length, 10, 'Multimodal Gemini questions include both image_only signals');
+assert.ok('ai_generated_image_slop' in geminiQs && 'image_engagement_clickbait' in geminiQs);
 assert.ok(Object.values(geminiQs).every(q => q.type === 'noul' && typeof q.instructions === 'string' && q.instructions.length > 20));
 
 const textBuilt = buildGeminiDecisionInput(baitPost, { includeImages: true });
@@ -326,13 +337,15 @@ assert.equal(geminiReq.url, GEMINI_DECISIONS_URL);
 assert.equal(geminiReq.init.headers['x-goog-api-key'], 'test-gemini-key-123456');
 assert.equal(geminiReq.body.model, 'gemini-decision-1');
 assert.ok(Array.isArray(geminiReq.body.input), 'Multimodal input array sent to Gemini');
+assert.equal(Object.keys(geminiReq.body.questions).length, 10, 'Multimodal request includes image-only prompts');
 assert.equal(geminiScores.provider, 'gemini');
 assert.equal(geminiScores.multimodal, true);
 assert.equal(geminiScores.signals.engagement_bait, 0.96);
 assert.equal(geminiScores.usage.total_tokens, 610);
 
-// Multimodal image fetch failure (400) automatically retries text-only when text exists
+// Multimodal image fetch failure (400) automatically retries text-only without image-only prompts when text exists
 let fallbackCalls = 0;
+let fallbackRetryQuestionCount = 0;
 const fallbackScores = await classifyWithGemini({
     post: unsafeAndSafePost,
     rubric: DEFAULT_AI_RUBRIC,
@@ -345,13 +358,15 @@ const fallbackScores = await classifyWithGemini({
         if (Array.isArray(body.input)) {
             return new Response(JSON.stringify({ error: { message: 'Unable to fetch remote image URI' } }), { status: 400 });
         }
+        fallbackRetryQuestionCount = Object.keys(body.questions).length;
         const answers = Object.fromEntries(
-            Object.keys(geminiQs).map(id => [id, { type: 'noul', noul: 0.04, confidence: 0.96 }])
+            Object.keys(body.questions).map(id => [id, { type: 'noul', noul: 0.04, confidence: 0.96 }])
         );
         return Response.json({ answers, usage: { total_tokens: 320 } });
     }
 });
 assert.equal(fallbackCalls, 2, 'Retries text-only after external image URI rejection');
+assert.equal(fallbackRetryQuestionCount, 8, 'Text-only fallback drops image_only prompts');
 assert.equal(fallbackScores.multimodal, false);
 
 // Invalid Gemini API key (400 with API key message) -> unauthorized_api_key
@@ -453,15 +468,23 @@ try {
     assert.equal(upgradedView.rubric.version, DEFAULT_AI_RUBRIC.version, 'Unmodified built-in rubric auto-upgrades to latest default');
     assert.equal(upgradedView.rubric.common_instructions, DEFAULT_AI_RUBRIC.common_instructions);
 
-    // Older v2 settings automatically pick up the new ai_generated_slop default category once
+    // Older v2 settings automatically pick up new default categories and separate Gemini thresholds while keeping saved OpenAI thresholds
     const oldSettings = cloneDefaultAiSettings();
     oldSettings.version = 2;
-    oldSettings.categories = oldSettings.categories.filter(c => c !== 'ai_generated_slop');
+    oldSettings.categories = oldSettings.categories.filter(c => !['ai_generated_slop', 'ai_generated_image_slop', 'image_engagement_clickbait'].includes(c));
+    oldSettings.thresholds = {
+        noul: { unwanted: 0.81, political: 0.85, substance: 0.65, annotate: 0.55 },
+        ordinal: { unwanted: 3, political: 4, substance: 3, annotate: 2 }
+    };
     mem.set(AI_STORAGE_KEYS.SETTINGS, oldSettings);
     const migratedService = new AiFeedService({ storage: mockStorage, fetchImpl: mockFetch });
     const migratedView = await migratedService.getView();
-    assert.equal(migratedView.settings.version, 3, 'v2 settings migrate to v3');
+    assert.equal(migratedView.settings.version, 4, 'v2 settings migrate to v4');
     assert.ok(migratedView.settings.categories.includes('ai_generated_slop'), 'Migration adds ai_generated_slop category');
+    assert.ok(migratedView.settings.categories.includes('ai_generated_image_slop'), 'Migration adds ai_generated_image_slop category');
+    assert.ok(migratedView.settings.categories.includes('image_engagement_clickbait'), 'Migration adds image_engagement_clickbait category');
+    assert.equal(migratedView.settings.thresholds.noul.unwanted, 0.81, 'Migration preserves custom OpenAI thresholds');
+    assert.equal(migratedView.settings.thresholds.gemini.unwanted, 0.66, 'Migration seeds calibrated Gemini default thresholds');
 
     // Clearing API key persists cleared state across restarts
     await service.setApiKey('', 'openai');
