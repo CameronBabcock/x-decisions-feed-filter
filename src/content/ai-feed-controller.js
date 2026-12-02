@@ -80,6 +80,11 @@ function formatPostSnippet(post, maxLen = 400) {
     if (!combined && Array.isArray(post?.alt_text) && post.alt_text.length) {
         combined = `[Alt] ${post.alt_text.join(' ')}`.trim();
     }
+    if (!combined && (post?.flags?.media_only || post?.image_urls?.length || post?.attachment_kinds?.length)) {
+        const kinds = Array.isArray(post?.attachment_kinds) ? post.attachment_kinds : [];
+        const isVideoOnly = (kinds.includes('video') || kinds.includes('gif')) && !kinds.includes('image');
+        combined = isVideoOnly ? '[Video post]' : '[Image post]';
+    }
     if (!combined) return '';
     return combined.length > maxLen ? `${combined.slice(0, maxLen - 1).trimEnd()}…` : combined;
 }
@@ -100,6 +105,7 @@ export class AiFeedController {
 
         this.states = new Map();
         this.queue = new Map();
+        this.resultCache = new Map();
         this.revealed = new Set();
         this.settings = null;
         this.rubric = null;
@@ -212,6 +218,7 @@ export class AiFeedController {
     reset() {
         this.epoch++;
         this.queue.clear();
+        this.resultCache.clear();
         this.pendingInspections.clear();
         if (this.inspectionTimer !== undefined) this.win.clearTimeout(this.inspectionTimer);
         this.inspectionTimer = undefined;
@@ -544,8 +551,8 @@ export class AiFeedController {
                 state.renderKey = null;
                 return;
             }
-            // Give X-Posed's 200ms batched Cloud Cache lookup a brief head-start so posts
-            // from blocked countries/regions are hidden without wasting an AI API call.
+            // Give X-Posed's batched Cloud Cache lookup (200-500ms batch + worker RTT) a head-start
+            // so posts from blocked countries/regions are hidden without wasting an AI API call.
             if (!state.locationGraceUsed && this.hasPendingXPosedLocationCheck(input.author)) {
                 state.locationGraceUsed = true;
                 if (state.locationGraceTimer === undefined) {
@@ -554,22 +561,37 @@ export class AiFeedController {
                         if (state.article.isConnected && state.near && this.active()) {
                             this.scheduleInspection(state);
                         }
-                    }, 350);
+                    }, 850);
                 }
                 return;
             }
             if (state.doneHash === input.post.input_hash) {
                 if (state.lastAnswer && !state.ui?.isConnected && state.suppressedHash !== input.post.input_hash) {
-                    this.renderProtected(state, state.lastAnswer);
+                    this.renderProtected(state, state.lastAnswer, false, true);
                 }
+                return;
+            }
+            // Instant 0ms re-render when X virtual-scrolls an already-evaluated post back into DOM
+            const cachedAnswer = this.resultCache.get(input.post.input_hash);
+            if (cachedAnswer) {
+                state.doneHash = input.post.input_hash;
+                state.lastAnswer = cachedAnswer;
+                this.renderProtected(state, cachedAnswer, false, true);
                 return;
             }
             if (state.inFlightGeneration === generation || this.queue.has(state.article)) return;
             const override = await this.send({ type: MESSAGE_TYPES.AI_GET_OVERRIDE, payload: { post: input.post } })
                 .catch(() => ({ shown: false }));
             if (generation !== state.generation || epoch !== this.epoch || !this.active()) return;
+            if (isHiddenByXPosed(state.article) || this.isAuthorBlockedByXPosed(input.author)) {
+                restoreAiArticle(state.article);
+                state.ui = null;
+                state.renderKey = null;
+                return;
+            }
             if (override?.shown) {
                 this.revealed.add(postKey(input.post));
+                this.resultCache.delete(input.post.input_hash);
                 restoreAiArticle(state.article);
                 state.ui = null;
                 state.renderKey = null;
@@ -607,7 +629,7 @@ export class AiFeedController {
         const queuedAt = state.queuedAt;
         const remainingMs = Math.floor((this.settings?.deadlineMs || 12000) - (this.now - queuedAt));
         if (!state.input || !state.near || !state.article.isConnected || excludedSurface(state.article) ||
-            isHiddenByXPosed(state.article) || remainingMs < 200) {
+            isHiddenByXPosed(state.article) || this.isAuthorBlockedByXPosed(state.input.author) || remainingMs < 200) {
             void this.flush();
             return;
         }
@@ -657,7 +679,11 @@ export class AiFeedController {
             if (!answer?.decision) return;
             if (answer.result) {
                 answer.end_to_end_ms = Math.max(0, this.now - queuedAt);
-                this.configHash = answer.result.config_hash;
+                if (this.resultCache.size >= 250) {
+                    const oldest = this.resultCache.keys().next().value;
+                    if (oldest !== undefined) this.resultCache.delete(oldest);
+                }
+                this.resultCache.set(post.input_hash, answer);
             }
             this.clearNotice();
             state.lastAnswer = answer;
@@ -706,7 +732,7 @@ export class AiFeedController {
                  (Boolean(selection.focusNode) && state.article.contains(selection.focusNode))));
     }
 
-    renderProtected(state, answer, autoBlockRequested = false) {
+    renderProtected(state, answer, autoBlockRequested = false, skipReport = false) {
         if (state.suppressedHash === state.input?.post.input_hash) return;
         const decision = this.readingProtected(state) && answer.decision.action === 'collapse' && !autoBlockRequested
             ? { ...answer.decision, action: 'annotate', reasons: [...answer.decision.reasons, 'kept visible while you read'] }
@@ -727,7 +753,7 @@ export class AiFeedController {
         if (state.ui?.isConnected && state.renderKey === renderKey) return;
         this.render(state, { ...answer, decision }, autoBlockRequested);
         state.renderKey = renderKey;
-        if (state.input) {
+        if (state.input && !skipReport) {
             void this.send({
                 type: MESSAGE_TYPES.AI_REPORT_PRESENTATION,
                 payload: {
@@ -813,6 +839,7 @@ export class AiFeedController {
 
         const showPost = () => {
             this.revealed.add(postKey(input.post));
+            this.resultCache.delete(input.post.input_hash);
             state.generation++;
             this.queue.delete(state.article);
             this.pendingInspections.delete(state);

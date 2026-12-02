@@ -266,8 +266,20 @@ const scores = await classifyWithOpenAI({
 assert.equal(capturedRequest.url, 'https://api.openai.com/v1/decisions');
 assert.equal(capturedRequest.body.model, 'gpt-6-luna');
 assert.equal(capturedRequest.init.headers.Authorization, 'Bearer sk-test-key');
+assert.ok(capturedRequest.body.input.includes('CLASSIFICATION RULES'), 'Shared rubric instructions are placed once in input');
+assert.ok(
+    capturedRequest.body.questions.every(q => !q.instructions.includes(DEFAULT_AI_RUBRIC.common_instructions)),
+    'Shared rubric instructions are not duplicated inside every question'
+);
 assert.equal(scores.signals.engagement_bait, 0.99);
 assert.equal(scores.usage.total_tokens, 950);
+
+// Active signal filtering omits unchecked categories and unused helper signals
+const filteredQs = buildDecisionQuestions(DEFAULT_AI_RUBRIC, {
+    includeImageOnly: true,
+    allowedIds: new Set(['engagement_bait', 'ai_generated_image_slop'])
+});
+assert.deepEqual(filteredQs.map(q => q.name), ['engagement_bait', 'ai_generated_image_slop']);
 
 // 401 -> unauthorized_api_key
 await assert.rejects(
@@ -311,7 +323,7 @@ assert.equal(multimodalBuilt.resolution, 'low', 'Auto resolution uses low on tex
 assert.ok(Array.isArray(multimodalBuilt.input));
 assert.equal(multimodalBuilt.input.length, 2, 'Only safe pbs.twimg.com media URLs are forwarded');
 assert.equal(multimodalBuilt.input[0].type, 'text');
-assert.ok(multimodalBuilt.input[0].text.includes('thumbnail attachment(s) are included'));
+assert.ok(multimodalBuilt.input[0].text.includes('thumbnail(s) are attached'));
 assert.equal(multimodalBuilt.input[1].type, 'image');
 assert.equal(multimodalBuilt.input[1].mime_type, 'image/png');
 assert.equal(multimodalBuilt.input[1].resolution, 'low');
@@ -684,15 +696,41 @@ try {
     assert.equal(hybridQuoteRes.result.multimodal, true);
 
     // Switching from hybrid to pure openai or pure gemini reuses the already-cached scores with 0 new API calls
+    const statsBeforeCacheHit = (await hybridService.getView()).stats;
     await hybridService.saveSettings({ provider: 'openai' });
     const cachedTextAfterSwitch = await hybridService.classify(hybridTextPost, { author: 'text_poster' });
     assert.equal(cachedTextAfterSwitch.cached, true, 'OpenAI mode reuses text score cached during Hybrid mode');
     assert.equal(hybridOpenAICalls, 1);
+    assert.equal((await hybridService.getView()).stats.processed, statsBeforeCacheHit.processed, 'Cache hits do not inflate processed count');
 
     await hybridService.saveSettings({ provider: 'gemini' });
     const cachedMediaAfterSwitch = await hybridService.classify(hybridMediaPost, { author: 'img_poster' });
     assert.equal(cachedMediaAfterSwitch.cached, true, 'Gemini mode reuses media score cached during Hybrid mode');
     assert.equal(hybridGeminiCalls, 2);
+
+    // Unchecked categories and disabled helper signals are omitted from API requests in collapse mode
+    let prunedQuestionNames = null;
+    const prunedService = new AiFeedService({
+        storage: mockStorage,
+        fetchImpl: async (_url, init) => {
+            const body = JSON.parse(init.body);
+            prunedQuestionNames = body.questions.map(q => q.name);
+            return Response.json({
+                model: 'gpt-6-luna',
+                answers: body.questions.map(q => ({ type: 'predicate', name: q.name, probability: 0.05 })),
+                usage: { total_tokens: 200 }
+            });
+        }
+    });
+    await prunedService.saveSettings({
+        provider: 'openai',
+        mode: 'collapse',
+        categories: ['engagement_bait', 'ragebait'],
+        preserveSubstance: false,
+        hidePolitics: false
+    });
+    await prunedService.classify(await makePost('Just testing minimal active signal set.', { status_id: '599' }), { author: 'minimalist' });
+    assert.deepEqual(prunedQuestionNames, ['engagement_bait', 'ragebait'], 'Only active signals are sent to the Decisions API');
 } finally {
     restoreIndexedDB();
 }

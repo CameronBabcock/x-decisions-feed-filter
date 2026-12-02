@@ -262,12 +262,24 @@ export class AiFeedService {
         return sha256Hex(this.rubric);
     }
 
+    getActiveSignalIds(settings = this.settings, { isTest = false } = {}) {
+        if (isTest || settings?.mode === 'observe') return null;
+        const ids = new Set(Array.isArray(settings?.categories) ? settings.categories : []);
+        if (settings?.preserveSubstance === true) ids.add('substantive_information');
+        if (settings?.hidePolitics === true || ids.has('manipulative_political_rhetoric')) {
+            ids.add('political_topic');
+        }
+        return ids.size ? ids : null;
+    }
+
     async getConfigHash(providerOverride = null) {
         const provider = providerOverride || this.settings.provider;
         if (provider === 'local' && this.localCapabilities?.config_hash) {
             return this.localCapabilities.config_hash;
         }
         const rubricHash = await this.getRubricHash();
+        const activeIds = this.getActiveSignalIds(this.settings);
+        const activeSignals = activeIds ? [...activeIds].sort() : 'all';
         if (provider === 'hybrid') {
             return sha256Hex({
                 provider: 'hybrid',
@@ -275,6 +287,7 @@ export class AiFeedService {
                 geminiModel: this.settings.geminiModel || DEFAULT_GEMINI_MODEL,
                 includeImages: this.settings.geminiIncludeImages !== false,
                 imageResolution: this.settings.geminiImageResolution || 'auto',
+                activeSignals,
                 rubricHash
             });
         }
@@ -284,12 +297,14 @@ export class AiFeedService {
                 model: this.settings.geminiModel || DEFAULT_GEMINI_MODEL,
                 includeImages: this.settings.geminiIncludeImages !== false,
                 imageResolution: this.settings.geminiImageResolution || 'auto',
+                activeSignals,
                 rubricHash
             });
         }
         return sha256Hex({
             provider,
             model: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
+            activeSignals,
             rubricHash
         });
     }
@@ -383,7 +398,9 @@ export class AiFeedService {
     }
 
     async setError(code) {
-        this.lastError = code || null;
+        const next = code || null;
+        if (next === this.lastError) return;
+        this.lastError = next;
         await this.storage.set({ [AI_STORAGE_KEYS.ERROR]: this.lastError });
     }
 
@@ -407,6 +424,32 @@ export class AiFeedService {
                 : this.recentEvals;
             this.recentEvals = [entry, ...filtered].slice(0, 50);
             await this.storage.set({ [AI_STORAGE_KEYS.RECENT_EVALS]: this.recentEvals });
+        });
+    }
+
+    async recordEvaluationAndStats(entry, { processed = 0, tokensUsed = 0, cached = false } = {}) {
+        return this._enqueueWrite(async () => {
+            const updates = {};
+            if (processed || tokensUsed) {
+                this.stats = {
+                    ...this.stats,
+                    processed: this.stats.processed + processed,
+                    tokensUsed: this.stats.tokensUsed + tokensUsed
+                };
+                updates[AI_STORAGE_KEYS.STATS] = this.stats;
+            }
+            const alreadyLogged = Boolean(cached && entry?.statusId &&
+                this.recentEvals.some(existing => existing?.statusId === entry.statusId));
+            if (!alreadyLogged) {
+                const filtered = entry?.statusId
+                    ? this.recentEvals.filter(existing => existing?.statusId !== entry.statusId)
+                    : this.recentEvals;
+                this.recentEvals = [entry, ...filtered].slice(0, 50);
+                updates[AI_STORAGE_KEYS.RECENT_EVALS] = this.recentEvals;
+            }
+            if (Object.keys(updates).length) {
+                await this.storage.set(updates);
+            }
         });
     }
 
@@ -742,6 +785,19 @@ export class AiFeedService {
                 throw new AiProviderError('missing_api_key');
             }
 
+            const allowedIds = this.getActiveSignalIds(settings, { isTest });
+            const willInspectOuterImages = effectiveProvider === 'gemini' &&
+                settings.geminiIncludeImages !== false &&
+                hasOuterImages;
+            if (effectiveProvider !== 'local' && allowedIds) {
+                const hasApplicableSignal = (rubric.signals || []).some(sig =>
+                    sig.enabled && (!sig.image_only || willInspectOuterImages) && allowedIds.has(sig.id)
+                );
+                if (!hasApplicableSignal) {
+                    return { decision: preserve(), cached: false };
+                }
+            }
+
             const cacheKey = [post.input_hash, configHash, rubricHash, post.schema_version, post.extraction_version].join(':');
             let result = isTest ? null : await aiDb.readScores(cacheKey);
             const cached = Boolean(result);
@@ -773,6 +829,7 @@ export class AiFeedService {
                                 model: settings.geminiModel || DEFAULT_GEMINI_MODEL,
                                 includeImages: settings.geminiIncludeImages !== false,
                                 imageResolution: settings.geminiImageResolution || 'auto',
+                                allowedIds,
                                 deadlineMs: ms,
                                 fetchImpl: this.fetchImpl
                             });
@@ -784,6 +841,7 @@ export class AiFeedService {
                             configHash,
                             apiKey: this.apiKey,
                             model: settings.openaiModel || DEFAULT_OPENAI_MODEL,
+                            allowedIds,
                             deadlineMs: ms,
                             fetchImpl: this.fetchImpl
                         });
@@ -821,10 +879,6 @@ export class AiFeedService {
                     .filter(([id, val]) => typeof val === 'number' && id !== 'substantive_information' && id !== 'political_topic')
                     .sort((a, b) => b[1] - a[1]);
                 const topSignal = baitScores[0] || null;
-                await this.recordStats({
-                    processed: 1,
-                    tokensUsed: cached ? 0 : (result?.usage?.total_tokens || 0)
-                });
                 const outerText = (post.text || '').replace(/\r\n?/g, '\n').trim();
                 const quoteText = (post.quote?.text || '').replace(/\r\n?/g, '\n').trim();
                 const isVideoOnly = Array.isArray(post.attachment_kinds) &&
@@ -837,7 +891,7 @@ export class AiFeedService {
                 const fallbackModel = effectiveProvider === 'gemini'
                     ? (latest.geminiModel || DEFAULT_GEMINI_MODEL)
                     : (latest.openaiModel || DEFAULT_OPENAI_MODEL);
-                await this.recordEvaluation({
+                await this.recordEvaluationAndStats({
                     time: Date.now(),
                     author: author ? String(author).replace(/^@+/, '').toLowerCase() : '',
                     statusId: post.status_id || '',
@@ -853,6 +907,10 @@ export class AiFeedService {
                     model: result?.model?.id || fallbackModel,
                     multimodal: result?.multimodal === true,
                     ms: Math.round(result?.timing?.inference_ms || (Date.now() - started)),
+                    cached
+                }, {
+                    processed: cached ? 0 : 1,
+                    tokensUsed: cached ? 0 : (result?.usage?.total_tokens || 0),
                     cached
                 });
                 await this.setError(null);
