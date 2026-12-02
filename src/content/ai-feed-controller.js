@@ -198,11 +198,13 @@ export class AiFeedController {
         await this.refreshSettings(false);
         if (this.active()) {
             this.discover(this.doc.body);
-            const activeModel = this.settings?.provider === 'gemini'
-                ? this.settings?.geminiModel
-                : this.settings?.provider === 'openai'
-                    ? this.settings?.openaiModel
-                    : 'local';
+            const activeModel = this.settings?.provider === 'hybrid'
+                ? `${this.settings?.openaiModel} (text) + ${this.settings?.geminiModel} (media)`
+                : this.settings?.provider === 'gemini'
+                    ? this.settings?.geminiModel
+                    : this.settings?.provider === 'openai'
+                        ? this.settings?.openaiModel
+                        : 'local';
             console.log(`🤖 AI Feed Filter active (mode=${this.settings?.mode}, provider=${this.settings?.provider}, model=${activeModel})`);
         }
     }
@@ -643,7 +645,11 @@ export class AiFeedController {
                     console.warn('🤖 AI Feed Filter error:', answer.error);
                 }
                 if (answer.error === 'missing_api_key' || answer.error === 'unauthorized_api_key') {
-                    const providerName = this.settings?.provider === 'gemini' ? 'Gemini' : 'OpenAI';
+                    const providerName = this.settings?.provider === 'hybrid'
+                        ? 'OpenAI and Gemini'
+                        : this.settings?.provider === 'gemini'
+                            ? 'Gemini'
+                            : 'OpenAI';
                     this.showNotice(`AI Feed Filter: Check your ${providerName} API key in extension Settings.`);
                 }
                 return;

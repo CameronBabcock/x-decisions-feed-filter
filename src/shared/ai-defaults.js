@@ -25,6 +25,9 @@ export const AI_STANDARD_SIGNALS = Object.freeze([
     'manipulative_political_rhetoric',
     'ai_generated_image_slop',
     'image_engagement_clickbait',
+    'image_promo_watermark_spam',
+    'image_slop_infographic',
+    'image_shock_grossout',
     'political_topic',
     'substantive_information'
 ]);
@@ -37,7 +40,10 @@ export const AI_BLOCKABLE_DEFAULTS = Object.freeze([
     'ai_generated_slop',
     'manipulative_political_rhetoric',
     'ai_generated_image_slop',
-    'image_engagement_clickbait'
+    'image_engagement_clickbait',
+    'image_promo_watermark_spam',
+    'image_slop_infographic',
+    'image_shock_grossout'
 ]);
 
 export const AI_SIGNAL_LABELS = Object.freeze({
@@ -47,8 +53,11 @@ export const AI_SIGNAL_LABELS = Object.freeze({
     clickbait_slop: 'Clickbait & drama farming',
     ai_generated_slop: 'Blatant AI-generated slop',
     manipulative_political_rhetoric: 'Manipulative political rhetoric',
-    ai_generated_image_slop: 'Blatant AI-generated image slop',
+    ai_generated_image_slop: 'Blatant AI-generated image / video slop',
     image_engagement_clickbait: 'Image bait & fake screenshot slop',
+    image_promo_watermark_spam: 'Watermark, casino & scam promo overlays',
+    image_slop_infographic: 'Hustle-bro quote cards & rage-bait charts',
+    image_shock_grossout: 'Shock, gore & gross-out bait',
     political_topic: 'Political topic',
     substantive_information: 'Substantive information'
 });
@@ -87,7 +96,7 @@ export const DEFAULT_COMMON_INSTRUCTIONS =
     'If the post has an unseen image, video, or GIF and the caption reads like a joke, meme, reaction, or casual commentary, answer NO.';
 
 export const DEFAULT_AI_RUBRIC = Object.freeze({
-    version: 7,
+    version: 8,
     common_instructions: DEFAULT_COMMON_INSTRUCTIONS,
     signals: [
         {
@@ -193,19 +202,19 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
         },
         {
             id: 'ai_generated_image_slop',
-            label: 'Blatant AI-generated image slop',
+            label: 'Blatant AI-generated image / video slop',
             image_only: true,
             instructions:
-                'Is the attached image blatantly low-effort AI-generated slop designed to farm engagement, clicks, or cheap emotional reactions with no genuine artistic, comedic, or informational merit? ' +
-                'Answer YES (high probability) ONLY when BOTH are clearly visible: (1) unmistakable synthetic AI-image artifacts or generic glossy AI-farm aesthetics (e.g. uncanny plastic skin/lighting, garbled AI text, impossible anatomy/hands, fake viral "miracle/disaster/sad" AI scenes like "Nobody wished me happy birthday / Amen", or mass-produced AI thirst/motivation/scam slop); AND (2) the post uses it for cheap impression/engagement farming rather than real art, humor, or technical illustration. ' +
-                'Answer NO for real photographs, selfies, pet photos, real human digital/anime/fan artwork, video-game screenshots, genuine memes/shitposts/reaction images, UI/code/benchmark/chart screenshots, or technical diagrams. When uncertain whether an image is AI-generated, answer NO.',
+                'Is the attached image or video thumbnail blatantly low-effort AI-generated slop (or fake AI deepfake/video-clip slop) designed to farm engagement, clicks, or cheap emotional reactions with no genuine artistic, comedic, or informational merit? ' +
+                'Answer YES (high probability) ONLY when BOTH are clearly visible: (1) unmistakable synthetic AI artifacts or generic glossy AI-farm aesthetics — e.g. uncanny plastic skin/lighting, garbled AI text, impossible anatomy/hands, fake viral "miracle/disaster/sad" AI scenes ("Nobody wished me happy birthday / Amen"), Sora/Veo/Kling fake street-interview or fake dashcam/security-cam AI video thumbnails, or mass-produced AI thirst/motivation/scam slop; AND (2) the post uses it for cheap impression/engagement farming rather than real art, humor, or technical illustration. ' +
+                'Answer NO for real photographs, selfies, pet photos, real human digital/anime/fan artwork, video-game screenshots/clips, genuine memes/shitposts/reaction images, UI/code/benchmark/chart screenshots, or technical diagrams. When uncertain whether an image is AI-generated, answer NO.',
             positive_examples: [
                 'Uncanny synthetic AI photo of an elderly person with a deformed birthday cake captioned "Nobody wished me happy birthday today 🙏".',
-                'Glossy mass-produced AI-generated fake disaster/miracle or generic AI hustle infographic with garbled text used to farm viral clicks.'
+                'Glossy mass-produced AI fake dashcam/street-interview video thumbnail or garbled AI hustle infographic used to farm viral clicks.'
             ],
             negative_examples: [
                 'Real photo of pets on a blanket, a human selfie, a cosplay photo, or genuine hand-drawn digital/anime artwork.',
-                'Screenshot of code, game patch notes, a terminal benchmark, a funny meme, or a normal social media post.'
+                'Screenshot of code, game patch notes, a real video clip, a terminal benchmark, a funny meme, or a normal social media post.'
             ],
             enabled: true
         },
@@ -214,15 +223,65 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
             label: 'Image bait & fake screenshot slop',
             image_only: true,
             instructions:
-                'Does the attached image itself contain blatant engagement-farming bait, fake/fabricated outrage screenshots, sensationalist clickbait thumbnails, or spam/scam promo graphics? ' +
-                'Answer YES when the image embeds explicit reply/like farming hooks ("Only 1% can solve this", "Pick one / Comment your number / Tag a friend", "Like if you agree", "Repost to bless"), obviously fabricated rage-bait tweet/text screenshots meant to spark angry arguments, sensationalist red-arrow/shock-face clickbait graphics, or blatant crypto/gambling/bot promo banners. ' +
+                'Does the attached image or thumbnail itself contain blatant engagement-farming bait, fake/fabricated outrage screenshots, or sensationalist clickbait thumbnails? ' +
+                'Answer YES when the image embeds explicit reply/like farming hooks ("Only 1% can solve this", "Pick one / Comment your number / Tag a friend", "Like if you agree", "Repost to bless"), obviously fabricated rage-bait tweet/text screenshots meant to spark angry arguments, or sensationalist red-arrow/shock-face clickbait thumbnails. ' +
                 'Answer NO for normal funny memes, greentexts, reaction pics, gaming/anime/movie screenshots, authentic news/tweet/chat screenshots shared in good faith, real charts/code/diagrams, artwork, and personal photos.',
             positive_examples: [
                 'Image graphic reading "99% OF PEOPLE GET THIS WRONG — COMMENT YOUR ANSWER BELOW!" or a numbered grid saying "Pick ONE to delete forever, reply below!".',
-                'Sensationalist red-arrow clickbait thumbnail or obvious crypto/bot promo graphic designed purely to farm impressions.'
+                'Sensationalist red-arrow shock-face clickbait thumbnail designed purely to farm impressions.'
             ],
             negative_examples: [
                 'Funny meme image, greentext, cat photo, video-game screenshot, or normal tweet/article screenshot without engagement-farming prompts.'
+            ],
+            enabled: true
+        },
+        {
+            id: 'image_promo_watermark_spam',
+            label: 'Watermark, casino & scam promo overlays',
+            image_only: true,
+            instructions:
+                'Does the attached image or video thumbnail have blatant gambling/casino sponsor overlays, crypto/scam promo banners, QR-code spam, or engagement-farm spam watermarks pasted onto the media? ' +
+                'Answer YES when you clearly see gambling/casino logos or banners pasted onto a viral meme or clip (e.g. Stake, Roobet, Rainbet, betting-odds/slot banners), fake crypto giveaway / wallet-drainer / Elon-Musk-airdrop promo graphics, Telegram channel promo bars, "Link in bio" / OnlyFans spam overlays, or parasitic ad banners stamped over stolen clips. ' +
+                'Answer NO for normal small artist/photographer signatures, ordinary TV/broadcast news network bugs (ESPN, BBC, etc.), game HUDs/watermarks, official product ads from the actual brand, or ordinary unwatermarked memes and photos.',
+            positive_examples: [
+                'Stolen viral meme or video clip with a large Stake / Roobet / betting banner or Telegram promo bar stamped across the bottom.',
+                'Fake crypto giveaway or QR-code scam graphic pasted into an image post.'
+            ],
+            negative_examples: [
+                'A small artist signature in the corner of original fan art, a sports broadcast scoreboard, or an ordinary unwatermarked meme.'
+            ],
+            enabled: true
+        },
+        {
+            id: 'image_slop_infographic',
+            label: 'Hustle-bro quote cards & rage-bait charts',
+            image_only: true,
+            instructions:
+                'Is the attached image a hollow hustle-bro motivational quote card, generic LinkedIn/guru carousel slide, or an unsourced rage-bait "ranking" map/chart/tier-list designed purely to spark angry arguments in replies? ' +
+                'Answer YES for dark-background hustle-bro platitude cards ("5 habits of top 1% men", "Winners wake up at 4am"), mass-produced AI self-help/crypto/grindset carousel graphics, or deliberately inflammatory unsourced country/IQ/gender/culture-war ranking maps and misleading charts posted for outrage engagement. ' +
+                'Answer NO for genuine data journalism, scientific/engineering benchmarks, financial/technical charts with real metrics, code screenshots, real educational diagrams, and normal funny hobby/gaming tier lists (such as video-game character or food tier lists).',
+            positive_examples: [
+                'Dark-background motivational card reading "10 brutal truths about building wealth — save this before it is too late".',
+                'Unsourced inflammatory map or chart ranking nationalities/genders clearly designed to trigger argument replies.'
+            ],
+            negative_examples: [
+                'An engineering latency benchmark graph, a real published economic chart with source data, or a funny League of Legends champion tier list.'
+            ],
+            enabled: true
+        },
+        {
+            id: 'image_shock_grossout',
+            label: 'Shock, gore & gross-out bait',
+            image_only: true,
+            instructions:
+                'Does the attached image or video thumbnail show graphic real-world gore, severe injuries, animal cruelty/distress, or deliberately disgusting/repulsive gross-out shock imagery posted purely to provoke visceral reactions and shock clicks? ' +
+                'Answer YES only for clearly graphic real-world violence/gore, extreme bodily/medical gross-out shock images, or disturbing shock-bait thumbnails. ' +
+                'Answer NO for normal photos, selfies, food/cooking photos, mild video-game combat, stylized anime/horror art, clean medical/scientific diagrams, or ordinary memes.',
+            positive_examples: [
+                'Graphic real-world injury/gore thumbnail or deliberately disgusting shock image posted with a bait caption.'
+            ],
+            negative_examples: [
+                'Video-game gameplay screenshot, Halloween costume, stylized horror illustration, or normal everyday photo.'
             ],
             enabled: true
         },
@@ -258,13 +317,14 @@ export const DEFAULT_AI_RUBRIC = Object.freeze({
 });
 
 export const DEFAULT_AI_SETTINGS = Object.freeze({
-    version: 4,
+    version: 5,
     enabled: true,
     mode: 'collapse', // 'paused' | 'observe' | 'collapse'
-    provider: 'openai', // 'openai' | 'gemini' | 'local'
+    provider: 'openai', // 'openai' | 'gemini' | 'hybrid' | 'local'
     openaiModel: DEFAULT_OPENAI_MODEL,
     geminiModel: DEFAULT_GEMINI_MODEL,
     geminiIncludeImages: true,
+    geminiImageResolution: 'auto', // 'auto' | 'low' | 'medium'
     localServerUrl: DEFAULT_LOCAL_COMPANION_URL,
     scope: 'all_feeds', // 'all_feeds' | 'home_only'
     hideFilteredPosts: false,
@@ -323,7 +383,7 @@ export function normalizeAllowlist(list) {
 export function validateAiSettingsPatch(patch) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
     const allowed = new Set([
-        'enabled', 'mode', 'provider', 'openaiModel', 'geminiModel', 'geminiIncludeImages', 'localServerUrl', 'scope',
+        'enabled', 'mode', 'provider', 'openaiModel', 'geminiModel', 'geminiIncludeImages', 'geminiImageResolution', 'localServerUrl', 'scope',
         'hideFilteredPosts', 'autoBlockAccounts', 'protectFollowing',
         'categories', 'hidePolitics', 'preserveSubstance', 'thresholds',
         'allowlist', 'deadlineMs', 'collectExamples', 'exampleRetentionDays'
@@ -332,7 +392,8 @@ export function validateAiSettingsPatch(patch) {
         if (!allowed.has(key)) return false;
     }
     if ('mode' in patch && !['paused', 'observe', 'collapse'].includes(patch.mode)) return false;
-    if ('provider' in patch && !['openai', 'gemini', 'local'].includes(patch.provider)) return false;
+    if ('provider' in patch && !['openai', 'gemini', 'hybrid', 'local'].includes(patch.provider)) return false;
+    if ('geminiImageResolution' in patch && !['auto', 'low', 'medium'].includes(patch.geminiImageResolution)) return false;
     if ('scope' in patch && !['all_feeds', 'home_only'].includes(patch.scope)) return false;
     if ('openaiModel' in patch && (typeof patch.openaiModel !== 'string' || !/^[a-zA-Z0-9._:-]{2,64}$/.test(patch.openaiModel))) return false;
     if ('geminiModel' in patch && (typeof patch.geminiModel !== 'string' || !/^[a-zA-Z0-9._:/-]{2,80}$/.test(patch.geminiModel))) return false;
@@ -349,7 +410,7 @@ export function validateAiSettingsPatch(patch) {
         if (key in patch && typeof patch[key] !== 'boolean') return false;
     }
     if ('categories' in patch) {
-        if (!Array.isArray(patch.categories) || patch.categories.length > 20) return false;
+        if (!Array.isArray(patch.categories) || patch.categories.length > 25) return false;
         if (patch.categories.some(v => typeof v !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(v))) return false;
     }
     if ('allowlist' in patch) {
@@ -383,7 +444,7 @@ export function validateRubric(rubric) {
     if (!rubric || typeof rubric !== 'object' || Array.isArray(rubric)) return false;
     if (!Number.isInteger(rubric.version) || rubric.version < 1) return false;
     if (typeof rubric.common_instructions !== 'string' || !rubric.common_instructions.trim() || rubric.common_instructions.length > 6000) return false;
-    if (!Array.isArray(rubric.signals) || rubric.signals.length < 5 || rubric.signals.length > 20) return false;
+    if (!Array.isArray(rubric.signals) || rubric.signals.length < 5 || rubric.signals.length > 25) return false;
     const ids = new Set();
     for (const signal of rubric.signals) {
         if (!signal || typeof signal !== 'object') return false;

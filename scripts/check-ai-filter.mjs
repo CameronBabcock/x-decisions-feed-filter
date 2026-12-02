@@ -12,6 +12,7 @@ import { fingerprintPost } from '../src/shared/ai-hash.js';
 import { decidePost } from '../src/shared/ai-policy.js';
 import {
     GEMINI_DECISIONS_URL,
+    OPENAI_DECISIONS_URL,
     buildDecisionQuestions,
     buildGeminiDecisionInput,
     buildGeminiDecisionQuestions,
@@ -286,8 +287,10 @@ console.log('✓ OpenAI Decisions API (gpt-6-luna) formatting, request, parsing,
 const geminiTextQs = buildGeminiDecisionQuestions(DEFAULT_AI_RUBRIC, { includeImageOnly: false });
 assert.equal(Object.keys(geminiTextQs).length, 8, 'Text-only Gemini questions omit image_only signals');
 const geminiQs = buildGeminiDecisionQuestions(DEFAULT_AI_RUBRIC, { includeImageOnly: true });
-assert.equal(Object.keys(geminiQs).length, 10, 'Multimodal Gemini questions include both image_only signals');
-assert.ok('ai_generated_image_slop' in geminiQs && 'image_engagement_clickbait' in geminiQs);
+assert.equal(Object.keys(geminiQs).length, 13, 'Multimodal Gemini questions include all 5 image_only signals');
+for (const sigId of ['ai_generated_image_slop', 'image_engagement_clickbait', 'image_promo_watermark_spam', 'image_slop_infographic', 'image_shock_grossout']) {
+    assert.ok(sigId in geminiQs, `Missing image-only signal ${sigId}`);
+}
 assert.ok(Object.values(geminiQs).every(q => q.type === 'noul' && typeof q.instructions === 'string' && q.instructions.length > 20));
 
 const textBuilt = buildGeminiDecisionInput(baitPost, { includeImages: true });
@@ -301,15 +304,64 @@ const unsafeAndSafePost = await makePost('Look at this!', {
         'https://pbs.twimg.com/media/TestPhoto123?format=png&name=small'
     ]
 });
-const multimodalBuilt = buildGeminiDecisionInput(unsafeAndSafePost, { includeImages: true });
+const multimodalBuilt = buildGeminiDecisionInput(unsafeAndSafePost, { includeImages: true, imageResolution: 'auto' });
 assert.equal(multimodalBuilt.usedImages, true);
+assert.equal(multimodalBuilt.hasOuterImages, true);
+assert.equal(multimodalBuilt.resolution, 'low', 'Auto resolution uses low on text+image posts');
 assert.ok(Array.isArray(multimodalBuilt.input));
-assert.equal(multimodalBuilt.input.length, 2, 'Only safe pbs.twimg.com/media URLs are forwarded');
+assert.equal(multimodalBuilt.input.length, 2, 'Only safe pbs.twimg.com media URLs are forwarded');
 assert.equal(multimodalBuilt.input[0].type, 'text');
-assert.ok(multimodalBuilt.input[0].text.includes('image attachment(s) are included'));
+assert.ok(multimodalBuilt.input[0].text.includes('thumbnail attachment(s) are included'));
 assert.equal(multimodalBuilt.input[1].type, 'image');
 assert.equal(multimodalBuilt.input[1].mime_type, 'image/png');
 assert.equal(multimodalBuilt.input[1].resolution, 'low');
+
+// Auto resolution upgrades to medium (and upgrades name=small -> name=medium) on media-only posts
+const mediaOnlyBuilt = buildGeminiDecisionInput(imageOnlyPost, { includeImages: true, imageResolution: 'auto' });
+assert.equal(mediaOnlyBuilt.resolution, 'medium', 'Auto resolution uses medium on textless image-only posts');
+assert.equal(mediaOnlyBuilt.input[1].resolution, 'medium');
+assert.ok(mediaOnlyBuilt.input[1].uri.includes('name=medium'), 'Media-only image URL upgrades from name=small to name=medium');
+
+// Video poster thumbnails and link card thumbnails are supported
+const videoAndCardPost = await makePost('Watch this clip', {
+    attachment_kinds: ['video', 'link'],
+    image_urls: [
+        'https://pbs.twimg.com/ext_tw_video_thumb/123456/pu/img/thumb.jpg',
+        'https://pbs.twimg.com/card_img/789012/preview?format=jpg&name=small'
+    ]
+});
+const videoCardBuilt = buildGeminiDecisionInput(videoAndCardPost, { includeImages: true });
+assert.equal(videoCardBuilt.usedImages, true);
+assert.equal(videoCardBuilt.hasOuterImages, true);
+assert.equal(videoCardBuilt.input.length, 3, 'Includes text + video poster + link card thumbnail');
+
+// Quoted-post image context is sent labeled as context ONLY and does not run outer image-only signals
+const quoteImgPost = await makePost('bro wtf lmao', {
+    quote: { text: '', language: 'und' },
+    quote_image_urls: ['https://pbs.twimg.com/media/QuotedPic99?format=jpg&name=small']
+});
+const quoteImgBuilt = buildGeminiDecisionInput(quoteImgPost, { includeImages: true });
+assert.equal(quoteImgBuilt.usedImages, true);
+assert.equal(quoteImgBuilt.hasOuterImages, false, 'Quoted-only image is not treated as outer image');
+assert.equal(quoteImgBuilt.input.length, 3, 'Text + quoted-image label + quoted image block');
+assert.ok(quoteImgBuilt.input[1].text.includes('Quoted post image'));
+
+let quoteImgReq;
+await classifyWithGemini({
+    post: quoteImgPost,
+    rubric: DEFAULT_AI_RUBRIC,
+    rubricHash: 'b'.repeat(64),
+    configHash: 'a'.repeat(64),
+    apiKey: 'test-gemini-key-123456',
+    fetchImpl: async (_url, init) => {
+        quoteImgReq = JSON.parse(init.body);
+        const answers = Object.fromEntries(
+            Object.keys(quoteImgReq.questions).map(id => [id, { type: 'noul', noul: 0.04, confidence: 0.96 }])
+        );
+        return Response.json({ answers, usage: { total_tokens: 410 } });
+    }
+});
+assert.equal(Object.keys(quoteImgReq.questions).length, 8, 'Quoted-only image context keeps only the 8 text signals');
 
 const disabledImgBuilt = buildGeminiDecisionInput(unsafeAndSafePost, { includeImages: false });
 assert.equal(disabledImgBuilt.usedImages, false);
@@ -337,7 +389,7 @@ assert.equal(geminiReq.url, GEMINI_DECISIONS_URL);
 assert.equal(geminiReq.init.headers['x-goog-api-key'], 'test-gemini-key-123456');
 assert.equal(geminiReq.body.model, 'gemini-decision-1');
 assert.ok(Array.isArray(geminiReq.body.input), 'Multimodal input array sent to Gemini');
-assert.equal(Object.keys(geminiReq.body.questions).length, 10, 'Multimodal request includes image-only prompts');
+assert.equal(Object.keys(geminiReq.body.questions).length, 13, 'Multimodal outer-media request includes all 5 image-only prompts');
 assert.equal(geminiScores.provider, 'gemini');
 assert.equal(geminiScores.multimodal, true);
 assert.equal(geminiScores.signals.engagement_bait, 0.96);
@@ -468,10 +520,17 @@ try {
     assert.equal(upgradedView.rubric.version, DEFAULT_AI_RUBRIC.version, 'Unmodified built-in rubric auto-upgrades to latest default');
     assert.equal(upgradedView.rubric.common_instructions, DEFAULT_AI_RUBRIC.common_instructions);
 
-    // Older v2 settings automatically pick up new default categories and separate Gemini thresholds while keeping saved OpenAI thresholds
+    // Older v2 settings automatically pick up new default categories, geminiImageResolution, and separate Gemini thresholds while keeping saved OpenAI thresholds
     const oldSettings = cloneDefaultAiSettings();
     oldSettings.version = 2;
-    oldSettings.categories = oldSettings.categories.filter(c => !['ai_generated_slop', 'ai_generated_image_slop', 'image_engagement_clickbait'].includes(c));
+    oldSettings.categories = oldSettings.categories.filter(c => ![
+        'ai_generated_slop',
+        'ai_generated_image_slop',
+        'image_engagement_clickbait',
+        'image_promo_watermark_spam',
+        'image_slop_infographic',
+        'image_shock_grossout'
+    ].includes(c));
     oldSettings.thresholds = {
         noul: { unwanted: 0.81, political: 0.85, substance: 0.65, annotate: 0.55 },
         ordinal: { unwanted: 3, political: 4, substance: 3, annotate: 2 }
@@ -479,10 +538,18 @@ try {
     mem.set(AI_STORAGE_KEYS.SETTINGS, oldSettings);
     const migratedService = new AiFeedService({ storage: mockStorage, fetchImpl: mockFetch });
     const migratedView = await migratedService.getView();
-    assert.equal(migratedView.settings.version, 4, 'v2 settings migrate to v4');
-    assert.ok(migratedView.settings.categories.includes('ai_generated_slop'), 'Migration adds ai_generated_slop category');
-    assert.ok(migratedView.settings.categories.includes('ai_generated_image_slop'), 'Migration adds ai_generated_image_slop category');
-    assert.ok(migratedView.settings.categories.includes('image_engagement_clickbait'), 'Migration adds image_engagement_clickbait category');
+    assert.equal(migratedView.settings.version, 5, 'v2 settings migrate to v5');
+    for (const id of [
+        'ai_generated_slop',
+        'ai_generated_image_slop',
+        'image_engagement_clickbait',
+        'image_promo_watermark_spam',
+        'image_slop_infographic',
+        'image_shock_grossout'
+    ]) {
+        assert.ok(migratedView.settings.categories.includes(id), `Migration adds ${id} category`);
+    }
+    assert.equal(migratedView.settings.geminiImageResolution, 'auto', 'Migration seeds auto image resolution');
     assert.equal(migratedView.settings.thresholds.noul.unwanted, 0.81, 'Migration preserves custom OpenAI thresholds');
     assert.equal(migratedView.settings.thresholds.gemini.unwanted, 0.66, 'Migration seeds calibrated Gemini default thresholds');
 
@@ -535,13 +602,106 @@ try {
     assert.equal(connRes.success, true);
     assert.equal(connRes.provider, 'gemini');
     assert.equal(connRes.model, 'gemini-decision-1');
+
+    // Hybrid Split Mode: OpenAI (gpt-6-luna) for text-only posts, Gemini (gemini-decision-1) for visual media posts,
+    // with per-provider calibrated thresholds and shared IndexedDB score cache across modes.
+    let hybridOpenAICalls = 0;
+    let hybridGeminiCalls = 0;
+    const hybridMockFetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (url === OPENAI_DECISIONS_URL) {
+            hybridOpenAICalls++;
+            return Response.json({
+                model: 'gpt-6-luna',
+                answers: body.questions.map(q => ({
+                    type: 'predicate',
+                    name: q.name,
+                    probability: q.name === 'engagement_bait' ? 0.72 : 0.05
+                })),
+                usage: { total_tokens: 600 }
+            });
+        }
+        if (url === GEMINI_DECISIONS_URL) {
+            hybridGeminiCalls++;
+            const answers = Object.fromEntries(
+                Object.keys(body.questions).map(id => [
+                    id,
+                    { type: 'noul', noul: id === 'engagement_bait' ? 0.72 : 0.05, confidence: 0.9 }
+                ])
+            );
+            return Response.json({ answers, usage: { total_tokens: 520 } });
+        }
+        throw new Error(`Unexpected hybrid URL: ${url}`);
+    };
+    const hybridService = new AiFeedService({ storage: mockStorage, fetchImpl: hybridMockFetch });
+    const hybridSwitch = await hybridService.saveSettings({
+        provider: 'hybrid',
+        thresholds: cloneDefaultAiSettings().thresholds
+    });
+    assert.equal(hybridSwitch.success, true);
+    // OpenAI key was cleared earlier; Gemini key is still stored -> hybrid requires BOTH keys
+    assert.equal((await hybridService.getView()).capabilities.ready, false, 'Hybrid reports not ready when OpenAI key is missing');
+    assert.equal((await hybridService.getContentSettings()).ready, false);
+
+    await hybridService.setApiKey('test-key-hybrid-openai-123456', 'openai');
+    const hView = await hybridService.getView();
+    assert.equal(hView.capabilities.provider, 'hybrid');
+    assert.equal(hView.capabilities.ready, true, 'Hybrid is ready once both OpenAI and Gemini keys exist');
+    assert.equal(hView.capabilities.model.id, 'gpt-6-luna + gemini-decision-1');
+    assert.equal((await hybridService.getContentSettings()).ready, true);
+
+    const hybridTextPost = await makePost('Drop a 🔥 if you think remote work wins!', {
+        status_id: '501'
+    });
+    const hybridTextRes = await hybridService.classify(hybridTextPost, { author: 'text_poster' });
+    assert.equal(hybridOpenAICalls, 1, 'Hybrid routes text-only post to OpenAI Decisions API');
+    assert.equal(hybridGeminiCalls, 0);
+    assert.equal(hybridTextRes.result.provider, 'openai');
+    assert.equal(hybridTextRes.decision.action, 'annotate', '0.72 text score uses OpenAI 0.78 threshold (annotates instead of collapsing)');
+    assert.equal(hybridTextRes.decision.shouldBlockAccount, false);
+
+    const hybridMediaPost = await makePost('Can you spot the mistake in this screenshot?', {
+        status_id: '502',
+        image_urls: ['https://pbs.twimg.com/media/HYBRID1.jpg?format=jpg&name=small'],
+        attachment_kinds: ['image']
+    });
+    const hybridMediaRes = await hybridService.classify(hybridMediaPost, { author: 'img_poster' });
+    assert.equal(hybridOpenAICalls, 1);
+    assert.equal(hybridGeminiCalls, 1, 'Hybrid routes image post to Gemini Decisions API');
+    assert.equal(hybridMediaRes.result.provider, 'gemini');
+    assert.equal(hybridMediaRes.result.multimodal, true);
+    assert.equal(hybridMediaRes.decision.action, 'collapse', '0.72 media score uses Gemini 0.66 threshold (collapses + auto-blocks)');
+    assert.equal(hybridMediaRes.decision.shouldBlockAccount, true);
+
+    const hybridQuoteMediaPost = await makePost('No way this is real lmao', {
+        status_id: '503',
+        quote: { text: 'Wild chart', author_hint: '@chartbro', language: 'en' },
+        quote_image_urls: ['https://pbs.twimg.com/media/HYBRID_QUOTE.jpg?format=jpg&name=small']
+    });
+    const hybridQuoteRes = await hybridService.classify(hybridQuoteMediaPost, { author: 'quote_poster' });
+    assert.equal(hybridGeminiCalls, 2, 'Hybrid routes quoted-image post to Gemini Decisions API');
+    assert.equal(hybridQuoteRes.result.provider, 'gemini');
+    assert.equal(hybridQuoteRes.result.multimodal, true);
+
+    // Switching from hybrid to pure openai or pure gemini reuses the already-cached scores with 0 new API calls
+    await hybridService.saveSettings({ provider: 'openai' });
+    const cachedTextAfterSwitch = await hybridService.classify(hybridTextPost, { author: 'text_poster' });
+    assert.equal(cachedTextAfterSwitch.cached, true, 'OpenAI mode reuses text score cached during Hybrid mode');
+    assert.equal(hybridOpenAICalls, 1);
+
+    await hybridService.saveSettings({ provider: 'gemini' });
+    const cachedMediaAfterSwitch = await hybridService.classify(hybridMediaPost, { author: 'img_poster' });
+    assert.equal(cachedMediaAfterSwitch.cached, true, 'Gemini mode reuses media score cached during Hybrid mode');
+    assert.equal(hybridGeminiCalls, 2);
 } finally {
     restoreIndexedDB();
 }
 
 // Validation checks
 assert.equal(validateAiSettingsPatch({ mode: 'collapse', autoBlockAccounts: true, scope: 'all_feeds' }), true);
-assert.equal(validateAiSettingsPatch({ provider: 'gemini', geminiModel: 'gemini-decision-1', geminiIncludeImages: false }), true);
+assert.equal(validateAiSettingsPatch({ provider: 'hybrid' }), true);
+assert.equal(validateAiSettingsPatch({ provider: 'gemini', geminiModel: 'gemini-decision-1', geminiIncludeImages: false, geminiImageResolution: 'medium' }), true);
+assert.equal(validateAiSettingsPatch({ geminiImageResolution: 'ultra_high' }), false);
 assert.equal(validateAiSettingsPatch({ geminiModel: 'bad model with spaces' }), false);
 assert.equal(validateAiSettingsPatch({ geminiIncludeImages: 'yes' }), false);
 assert.equal(validateAiSettingsPatch({ mode: 'invalid' }), false);

@@ -341,7 +341,9 @@ function renderAiCard() {
     const ready = aiView.capabilities?.ready === true;
 
     if (badge) {
-        if (s.provider === 'openai') {
+        if (s.provider === 'hybrid') {
+            badge.textContent = ready ? 'Hybrid ready' : 'Both keys needed';
+        } else if (s.provider === 'openai') {
             badge.textContent = ready ? `${s.openaiModel || 'gpt-6-luna'} ready` : 'OpenAI key needed';
         } else if (s.provider === 'gemini') {
             badge.textContent = ready ? `${s.geminiModel || 'gemini-decision-1'} ready` : 'Gemini key needed';

@@ -26,6 +26,7 @@ function titleFor(id) {
 }
 
 function providerDisplayName(provider) {
+    if (provider === 'hybrid') return 'OpenAI / Google Gemini';
     if (provider === 'gemini') return 'Google Gemini';
     if (provider === 'local') return 'Local Python server';
     return 'OpenAI';
@@ -213,13 +214,14 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         const provInfo = el('div', 'option-info');
         provInfo.append(
             el('span', 'option-label', 'Classification Provider'),
-            el('span', 'option-description', 'OpenAI and Google Gemini Decisions APIs run directly from the extension with no local server needed.')
+            el('span', 'option-description', 'OpenAI, Google Gemini, or Hybrid Split (OpenAI for fast text scoring + Gemini multimodal for images, video thumbnails & link cards).')
         );
         const provSelect = el('select', 'option-select');
         provSelect.disabled = busy;
         for (const [val, label] of [
             ['openai', 'OpenAI Decisions API (gpt-6-luna)'],
             ['gemini', 'Google Gemini Decisions API (gemini-decision-1 · multimodal)'],
+            ['hybrid', 'Hybrid Split — OpenAI (text) + Gemini (images/media)'],
             ['local', 'Local Python Companion (127.0.0.1:8787)']
         ]) {
             const opt = el('option', '', label);
@@ -229,11 +231,13 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         }
         provSelect.addEventListener('change', () => {
             draft.provider = provSelect.value;
-            const nextLabel = draft.provider === 'gemini'
-                ? 'Google Gemini Decisions API'
-                : draft.provider === 'openai'
-                    ? 'OpenAI Decisions API'
-                    : 'Local Python server';
+            const nextLabel = draft.provider === 'hybrid'
+                ? 'Hybrid Split (OpenAI text + Gemini media)'
+                : draft.provider === 'gemini'
+                    ? 'Google Gemini Decisions API'
+                    : draft.provider === 'openai'
+                        ? 'OpenAI Decisions API'
+                        : 'Local Python server';
             void withBusy(async () => {
                 const res = await browserAPI.runtime.sendMessage({
                     type: MESSAGE_TYPES.AI_SAVE_SETTINGS,
@@ -246,12 +250,22 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         provRow.append(provInfo, provSelect);
         provGroup.append(provRow);
 
-        if (draft.provider === 'openai') {
+        const isHybrid = draft.provider === 'hybrid';
+        if (isHybrid) {
+            const hybridHint = el('div', 'ai-field-block');
+            hybridHint.append(
+                el('p', 'section-hint',
+                    'Hybrid Split routes text-only posts to OpenAI (gpt-6-luna) and posts with images, video/GIF thumbnails, link cards, or quoted images to Google Gemini (gemini-decision-1, multimodal) — automatically applying each model\'s own calibrated thresholds.')
+            );
+            provGroup.append(hybridHint);
+        }
+
+        if (draft.provider === 'openai' || isHybrid) {
             const keyRow = el('div', 'ai-field-block');
             const statusPill = el('span', `ai-pill ${view.hasApiKey ? 'ready' : 'warn'}`,
                 view.hasApiKey ? `API Key Active (${view.maskedApiKey})` : 'API Key Missing');
             const keyLabel = el('div', 'ai-field-header');
-            keyLabel.append(el('span', 'option-label', 'OpenAI API Key'), statusPill);
+            keyLabel.append(el('span', 'option-label', isHybrid ? 'OpenAI API Key — Text Posts' : 'OpenAI API Key'), statusPill);
 
             const keyInputRow = el('div', 'ai-inline-row');
             const keyInput = el('input', 'ai-input');
@@ -328,7 +342,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             const modelRow = el('div', 'option-row');
             const modelInfo = el('div', 'option-info');
             modelInfo.append(
-                el('span', 'option-label', 'Decision Model'),
+                el('span', 'option-label', isHybrid ? 'OpenAI Model (Text Posts)' : 'Decision Model'),
                 el('span', 'option-description', 'OpenAI Decisions API endpoint uses gpt-6-luna for fast probability scoring.')
             );
             const modelInput = el('input', 'ai-input ai-input-compact');
@@ -337,12 +351,13 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             modelInput.addEventListener('input', () => { draft.openaiModel = modelInput.value.trim(); });
             modelRow.append(modelInfo, modelInput);
             provGroup.append(modelRow);
-        } else if (draft.provider === 'gemini') {
+        }
+        if (draft.provider === 'gemini' || isHybrid) {
             const keyRow = el('div', 'ai-field-block');
             const statusPill = el('span', `ai-pill ${view.hasGeminiApiKey ? 'ready' : 'warn'}`,
                 view.hasGeminiApiKey ? `Gemini Key Active (${view.maskedGeminiApiKey})` : 'Gemini Key Missing');
             const keyLabel = el('div', 'ai-field-header');
-            keyLabel.append(el('span', 'option-label', 'Google Gemini API Key'), statusPill);
+            keyLabel.append(el('span', 'option-label', isHybrid ? 'Google Gemini API Key — Images & Media' : 'Google Gemini API Key'), statusPill);
 
             const keyInputRow = el('div', 'ai-inline-row');
             const keyInput = el('input', 'ai-input');
@@ -419,7 +434,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             const modelRow = el('div', 'option-row');
             const modelInfo = el('div', 'option-info');
             modelInfo.append(
-                el('span', 'option-label', 'Decision Model'),
+                el('span', 'option-label', isHybrid ? 'Gemini Model (Images & Media)' : 'Decision Model'),
                 el('span', 'option-description', 'Google Gemini Decisions API (v1beta/decisions) uses gemini-decision-1 for fast calibrated multimodal scoring with zero output tokens.')
             );
             const modelInput = el('input', 'ai-input ai-input-compact');
@@ -432,8 +447,8 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             const mmRow = el('div', 'option-row');
             const mmInfo = el('div', 'option-info');
             mmInfo.append(
-                el('span', 'option-label', 'Analyze post images with Gemini (multimodal)'),
-                el('span', 'option-description', 'Includes up to 2 outer-post images alongside tweet text so Gemini judges memes, screenshots, and image-only posts in context. Automatically falls back to text-only if an image cannot be fetched.')
+                el('span', 'option-label', 'Analyze post media with Gemini (multimodal)'),
+                el('span', 'option-description', 'Includes up to 2 outer-post photos, video/GIF thumbnails, link-card previews, or quoted-post image context so Gemini judges memes, screenshots, watermarks, and media-only posts in full context. Falls back to text-only if an image cannot be fetched.')
             );
             const mmToggle = el('label', 'toggle');
             const mmInput = document.createElement('input');
@@ -449,12 +464,45 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
                     });
                     if (!res?.success) throw new Error(res?.error || 'Could not update multimodal setting.');
                     await loadAll(false);
-                }, draft.geminiIncludeImages ? 'Gemini multimodal image analysis enabled.' : 'Gemini multimodal image analysis disabled (text-only).');
+                }, draft.geminiIncludeImages ? 'Gemini multimodal media analysis enabled.' : 'Gemini multimodal media analysis disabled (text-only).');
             });
             mmToggle.append(mmInput, el('span', 'toggle-slider'));
             mmRow.append(mmInfo, mmToggle);
             provGroup.append(mmRow);
-        } else {
+
+            const resRow = el('div', 'option-row');
+            const resInfo = el('div', 'option-info');
+            resInfo.append(
+                el('span', 'option-label', 'Gemini Image Resolution'),
+                el('span', 'option-description', 'Auto uses medium detail on textless image/screenshot posts (for fine text & watermarks) and fast low detail on text+image posts.')
+            );
+            const resSel = el('select', 'option-select');
+            resSel.disabled = busy || draft.geminiIncludeImages === false;
+            for (const [val, label] of [
+                ['auto', 'Auto — Medium on media-only, Low on text+image'],
+                ['low', 'Low — Fastest & lowest token cost'],
+                ['medium', 'Medium — Sharpest for screenshot text & watermarks']
+            ]) {
+                const opt = el('option', '', label);
+                opt.value = val;
+                opt.selected = (draft.geminiImageResolution || 'auto') === val;
+                resSel.append(opt);
+            }
+            resSel.addEventListener('change', () => {
+                draft.geminiImageResolution = resSel.value;
+                void withBusy(async () => {
+                    const res = await browserAPI.runtime.sendMessage({
+                        type: MESSAGE_TYPES.AI_SAVE_SETTINGS,
+                        payload: { patch: { geminiImageResolution: draft.geminiImageResolution } }
+                    });
+                    if (!res?.success) throw new Error(res?.error || 'Could not update image resolution.');
+                    await loadAll(false);
+                }, `Gemini image resolution set to ${draft.geminiImageResolution}.`);
+            });
+            resRow.append(resInfo, resSel);
+            provGroup.append(resRow);
+        }
+        if (draft.provider === 'local') {
             const localRow = el('div', 'ai-field-block');
             localRow.append(
                 el('span', 'option-label', `Local Companion (${view.localPaired ? 'Paired' : 'Not paired'})`),
@@ -583,7 +631,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         const catBlock = el('div', 'ai-field-block');
         catBlock.append(
             el('span', 'option-label', 'Signals that trigger collapsing & auto-blocking'),
-            el('p', 'section-hint', 'Signals tagged "Image · Gemini" run automatically on posts with attached images when using Google Gemini multimodal (skipped on text-only posts and OpenAI).')
+            el('p', 'section-hint', 'Signals tagged "Image · Gemini" run automatically on posts with attached media when using Google Gemini or Hybrid Split (skipped on text-only posts and OpenAI-only mode).')
         );
         const catGrid = el('div', 'ai-check-grid');
         const selectableSignals = rubricDraft.signals.filter(s =>
@@ -607,62 +655,77 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         catBlock.append(catGrid);
         prefGroup.append(catBlock);
 
-        // Provider-specific Thresholds (OpenAI vs Gemini have separate calibrated defaults)
-        const isGemini = draft.provider === 'gemini';
-        const threshKey = isGemini ? 'gemini' : 'noul';
-        const defaultThresh = isGemini ? DEFAULT_GEMINI_THRESHOLDS : DEFAULT_OPENAI_THRESHOLDS;
-        if (!draft.thresholds[threshKey]) {
-            draft.thresholds[threshKey] = { ...defaultThresh };
-        }
-        const activeThresholds = draft.thresholds[threshKey];
-        const threshBlock = el('div', 'ai-field-block');
-        const threshHeader = el('div', 'ai-field-header');
-        threshHeader.append(
-            el('span', 'option-label', isGemini
-                ? 'Probability Thresholds — Google Gemini (0.00 – 1.00)'
-                : 'Probability Thresholds — OpenAI (0.00 – 1.00)'),
-            (() => {
-                const resetBtn = el('button', 'btn btn-secondary', 'Reset to Provider Defaults');
-                resetBtn.type = 'button';
-                resetBtn.disabled = busy;
-                resetBtn.addEventListener('click', () => {
-                    draft.thresholds[threshKey] = { ...defaultThresh };
-                    render();
+        // Provider-specific Thresholds (OpenAI vs Gemini have separate calibrated defaults; Hybrid shows both)
+        const appendThresholdBlock = (threshKey, title, hint, defaultThresh, resetLabel) => {
+            if (!draft.thresholds[threshKey]) {
+                draft.thresholds[threshKey] = { ...defaultThresh };
+            }
+            const activeThresholds = draft.thresholds[threshKey];
+            const threshBlock = el('div', 'ai-field-block');
+            const threshHeader = el('div', 'ai-field-header');
+            threshHeader.append(
+                el('span', 'option-label', title),
+                (() => {
+                    const resetBtn = el('button', 'btn btn-secondary', resetLabel);
+                    resetBtn.type = 'button';
+                    resetBtn.disabled = busy;
+                    resetBtn.addEventListener('click', () => {
+                        draft.thresholds[threshKey] = { ...defaultThresh };
+                        render();
+                    });
+                    return resetBtn;
+                })()
+            );
+            threshBlock.append(threshHeader, el('p', 'section-hint', hint));
+            const threshGrid = el('div', 'ai-thresh-grid');
+            for (const [key, label] of [
+                ['unwanted', 'Collapse & Auto-block'],
+                ['annotate', 'Observe / Flag band'],
+                ['substance', 'Preserve substance'],
+                ['political', 'Political topic']
+            ]) {
+                const wrap = el('label', 'ai-thresh-item');
+                wrap.append(el('span', '', label));
+                const num = el('input', 'ai-input ai-input-num');
+                num.type = 'number';
+                num.min = '0';
+                num.max = '1';
+                num.step = '0.01';
+                num.value = String(activeThresholds[key]);
+                num.disabled = busy;
+                num.addEventListener('input', () => {
+                    const v = Number(num.value);
+                    if (Number.isFinite(v)) activeThresholds[key] = v;
                 });
-                return resetBtn;
-            })()
-        );
-        threshBlock.append(
-            threshHeader,
-            el('p', 'section-hint', isGemini
-                ? `Gemini (gemini-decision-1) uses smoother calibrated probabilities — its own defaults are Collapse ${defaultThresh.unwanted.toFixed(2)}, Flag ${defaultThresh.annotate.toFixed(2)}, Substance ${defaultThresh.substance.toFixed(2)}, Political ${defaultThresh.political.toFixed(2)}. Saved separately from OpenAI.`
-                : `OpenAI (gpt-6-luna) pushes probabilities closer to 0 or 1 — its own defaults are Collapse ${defaultThresh.unwanted.toFixed(2)}, Flag ${defaultThresh.annotate.toFixed(2)}, Substance ${defaultThresh.substance.toFixed(2)}, Political ${defaultThresh.political.toFixed(2)}. Saved separately from Gemini.`)
-        );
-        const threshGrid = el('div', 'ai-thresh-grid');
-        for (const [key, label] of [
-            ['unwanted', 'Collapse & Auto-block'],
-            ['annotate', 'Observe / Flag band'],
-            ['substance', 'Preserve substance'],
-            ['political', 'Political topic']
-        ]) {
-            const wrap = el('label', 'ai-thresh-item');
-            wrap.append(el('span', '', label));
-            const num = el('input', 'ai-input ai-input-num');
-            num.type = 'number';
-            num.min = '0';
-            num.max = '1';
-            num.step = '0.01';
-            num.value = String(activeThresholds[key]);
-            num.disabled = busy;
-            num.addEventListener('input', () => {
-                const v = Number(num.value);
-                if (Number.isFinite(v)) activeThresholds[key] = v;
-            });
-            wrap.append(num);
-            threshGrid.append(wrap);
+                wrap.append(num);
+                threshGrid.append(wrap);
+            }
+            threshBlock.append(threshGrid);
+            prefGroup.append(threshBlock);
+        };
+
+        if (draft.provider !== 'gemini') {
+            appendThresholdBlock(
+                'noul',
+                isHybrid
+                    ? 'Probability Thresholds — OpenAI Text Posts (0.00 – 1.00)'
+                    : 'Probability Thresholds — OpenAI (0.00 – 1.00)',
+                `OpenAI (gpt-6-luna) pushes probabilities closer to 0 or 1 — its defaults are Collapse ${DEFAULT_OPENAI_THRESHOLDS.unwanted.toFixed(2)}, Flag ${DEFAULT_OPENAI_THRESHOLDS.annotate.toFixed(2)}, Substance ${DEFAULT_OPENAI_THRESHOLDS.substance.toFixed(2)}, Political ${DEFAULT_OPENAI_THRESHOLDS.political.toFixed(2)}. Saved separately from Gemini.`,
+                DEFAULT_OPENAI_THRESHOLDS,
+                isHybrid ? 'Reset OpenAI Defaults' : 'Reset to Provider Defaults'
+            );
         }
-        threshBlock.append(threshGrid);
-        prefGroup.append(threshBlock);
+        if (draft.provider === 'gemini' || isHybrid) {
+            appendThresholdBlock(
+                'gemini',
+                isHybrid
+                    ? 'Probability Thresholds — Google Gemini Media Posts (0.00 – 1.00)'
+                    : 'Probability Thresholds — Google Gemini (0.00 – 1.00)',
+                `Gemini (gemini-decision-1) uses smoother calibrated probabilities — its defaults are Collapse ${DEFAULT_GEMINI_THRESHOLDS.unwanted.toFixed(2)}, Flag ${DEFAULT_GEMINI_THRESHOLDS.annotate.toFixed(2)}, Substance ${DEFAULT_GEMINI_THRESHOLDS.substance.toFixed(2)}, Political ${DEFAULT_GEMINI_THRESHOLDS.political.toFixed(2)}. Saved separately from OpenAI.`,
+                DEFAULT_GEMINI_THRESHOLDS,
+                isHybrid ? 'Reset Gemini Defaults' : 'Reset to Provider Defaults'
+            );
+        }
 
         // Allowlist
         const allowBlock = el('div', 'ai-field-block');
@@ -805,7 +868,7 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         const rubricActions = el('div', 'ai-actions-row');
         const addCustomBtn = el('button', 'btn btn-secondary', 'Add Custom Signal');
         addCustomBtn.type = 'button';
-        addCustomBtn.disabled = busy || rubricDraft.signals.length >= 20;
+        addCustomBtn.disabled = busy || rubricDraft.signals.length >= 25;
         addCustomBtn.addEventListener('click', () => {
             rubricDraft.signals.push({
                 id: 'custom_' + Math.random().toString(36).slice(2, 10),
@@ -849,16 +912,21 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         host.append(rubricSec);
 
         // 4. Live Sandbox Tester
-        const activeTestModel = draft.provider === 'gemini'
-            ? (draft.geminiModel || 'gemini-decision-1')
-            : draft.provider === 'openai'
-                ? (draft.openaiModel || 'gpt-6-luna')
-                : 'local companion';
-        const testBtnLabel = draft.provider === 'gemini'
-            ? 'Classify with Gemini Decisions'
-            : draft.provider === 'openai'
-                ? 'Classify with OpenAI Decisions'
-                : 'Classify with Local Server';
+        const supportsImages = draft.provider === 'gemini' || isHybrid;
+        const activeTestModel = isHybrid
+            ? `${draft.openaiModel || 'gpt-6-luna'} (text) + ${draft.geminiModel || 'gemini-decision-1'} (media)`
+            : draft.provider === 'gemini'
+                ? (draft.geminiModel || 'gemini-decision-1')
+                : draft.provider === 'openai'
+                    ? (draft.openaiModel || 'gpt-6-luna')
+                    : 'local companion';
+        const testBtnLabel = isHybrid
+            ? 'Classify (Hybrid: OpenAI text / Gemini media)'
+            : draft.provider === 'gemini'
+                ? 'Classify with Gemini Decisions'
+                : draft.provider === 'openai'
+                    ? 'Classify with OpenAI Decisions'
+                    : 'Classify with Local Server';
         const testSec = el('section', 'options-section');
         testSec.append(
             el('h2', 'section-title', 'Test a Post Live'),
@@ -890,9 +958,9 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
         testBtn.type = 'button';
         testBtn.disabled = busy;
         testBtn.addEventListener('click', () => {
-            const useImg = draft.provider === 'gemini' ? testImageUrl.trim() : '';
+            const useImg = supportsImages ? testImageUrl.trim() : '';
             if (!testOuterText.trim() && !testQuoteText.trim() && !useImg) {
-                setFeedback('Enter some post text (or a pbs.twimg.com image URL under Gemini) to test.', 'error');
+                setFeedback('Enter some post text (or a pbs.twimg.com image URL under Gemini / Hybrid) to test.', 'error');
                 return;
             }
             void withBusy(async () => {
@@ -912,9 +980,11 @@ export function mountAiFilterSettings(host, { showSaveStatus = () => {} } = {}) 
             el('span', 'ai-mini-label', 'Quoted post (optional)'),
             quoteTa
         );
-        if (draft.provider === 'gemini') {
+        if (supportsImages) {
             testGroup.append(
-                el('span', 'ai-mini-label', 'Image URL (optional · Gemini multimodal)'),
+                el('span', 'ai-mini-label', isHybrid
+                    ? 'Image URL (optional · routes to Gemini multimodal when set)'
+                    : 'Image URL (optional · Gemini multimodal)'),
                 imgUrlInput
             );
         }

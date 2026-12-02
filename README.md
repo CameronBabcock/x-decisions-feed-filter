@@ -1,6 +1,6 @@
 # X Decisions Feed Filter
 
-Browser extension for Chrome, Brave, Edge, and Firefox that scores posts on **X (Twitter)** in real time using **OpenAI's Decisions API (`gpt-6-luna`)** or **Google's Gemini Decisions API (`gemini-decision-1`, multimodal text + images)** to collapse engagement bait, rage bait, clickbait, and blatant AI slop — with optional automatic blocking, one-click Block + Undo, customizable prompts, and transparent score logs.
+Browser extension for Chrome, Brave, Edge, and Firefox that scores posts on **X (Twitter)** in real time using **OpenAI's Decisions API (`gpt-6-luna`)**, **Google's Gemini Decisions API (`gemini-decision-1`, multimodal text + images)**, or **Hybrid Split Mode (OpenAI for text + Gemini for images/media)** to collapse engagement bait, rage bait, clickbait, and blatant AI slop — with optional automatic blocking, one-click Block + Undo, customizable prompts, and transparent score logs.
 
 ---
 
@@ -8,7 +8,8 @@ Browser extension for Chrome, Brave, Edge, and Firefox that scores posts on **X 
 
 - **Choice of Cloud Decisions API (No Local Server Needed)**
   - **OpenAI Decisions API (`POST /v1/decisions`, `gpt-6-luna`):** Fast `0%–100%` probabilistic predicate scoring directly from the extension's background worker.
-  - **Google Gemini Decisions API (`POST /v1beta/decisions`, `gemini-decision-1`):** Fast calibrated **multimodal** `noul` scoring with zero output tokens — optionally sends up to 2 outer-post images alongside tweet text and evaluates dedicated image-only prompts (**Blatant AI-generated image slop** & **Image bait / fake screenshot slop**) on image posts, with automatic text-only fallback if an image cannot be fetched.
+  - **Google Gemini Decisions API (`POST /v1beta/decisions`, `gemini-decision-1`):** Fast calibrated **multimodal** `noul` scoring with zero output tokens — inspects outer-post photos, video/GIF poster thumbnails, link-card previews, and quoted-post image context (with auto-`medium` resolution on textless image/screenshot posts) across 5 dedicated image-only skills (**AI-generated image/video slop**, **Image bait & fake screenshots**, **Watermark/casino/scam promo overlays**, **Hustle-bro quote cards & rage-bait charts**, and **Shock/gore/gross-out bait**), with automatic text-only fallback if an image cannot be fetched.
+  - **Hybrid Split Mode (`gpt-6-luna` + `gemini-decision-1`):** Automatically routes text-only posts to OpenAI (`gpt-6-luna`) for lowest text latency and posts with images, video/GIF thumbnails, link-card previews, or quoted images to Google Gemini (`gemini-decision-1`, multimodal), applying each provider's own calibrated thresholds per post and sharing the local IndexedDB score cache across modes.
   - Separate calibrated default thresholds for OpenAI (`0.78` collapse / `0.55` flag) and Gemini (`0.66` collapse / `0.45` flag), cached locally in IndexedDB so the same post isn't scored twice.
 - **Tuned for Real Bait & Slop, Not Jokes or Technical Writeups** — Distinguishes genuine engagement farming, outrage/drama farming, clickbait hype, blatant hollow AI-generated slop, and manipulative rhetoric from jokes, memes, shitposts, banter, image captions, and substantive engineering/technical posts (even if cleanly written or AI-assisted).
 - **Three Score Bands (Configurable Thresholds)**
@@ -42,6 +43,7 @@ Browser extension for Chrome, Brave, Edge, and Firefox that scores posts on **X 
 5. Pick your **Classification Provider**:
    - **OpenAI Decisions API (`gpt-6-luna`):** Paste your OpenAI API key (`sk-...`), click **Save Key**, and click **Test Connection**.
    - **Google Gemini Decisions API (`gemini-decision-1 · multimodal`):** Create a key at [Google AI Studio](https://aistudio.google.com/apikey), paste your Gemini API key (`AIza...`), click **Save Key**, and click **Test Connection**.
+   - **Hybrid Split (`gpt-6-luna` text + `gemini-decision-1` media):** Save both your OpenAI key and Gemini key to route text-only posts to OpenAI and media posts to Gemini automatically.
 6. Refresh `x.com` — you're live!
 
 ### Option 2: Build from Source

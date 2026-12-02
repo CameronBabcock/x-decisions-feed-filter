@@ -129,15 +129,25 @@ function readAuthor(article, roots, identity = null) {
     return null;
 }
 
+const ALLOWED_MEDIA_PATH_PREFIXES = [
+    '/media/',
+    '/ext_tw_video_thumb/',
+    '/amplify_video_thumb/',
+    '/tweet_video_thumb/',
+    '/card_img/'
+];
+
 function normalizeTweetImageUrl(rawSrc) {
     if (!rawSrc || typeof rawSrc !== 'string') return null;
     try {
         const u = new URL(rawSrc);
         if (u.protocol !== 'https:' || u.hostname !== 'pbs.twimg.com') return null;
-        if (!u.pathname.startsWith('/media/')) return null;
-        u.searchParams.set('name', 'small');
-        if (!u.searchParams.get('format') && !/\.(?:jpe?g|png|webp|gif)$/i.test(u.pathname)) {
-            u.searchParams.set('format', 'jpg');
+        if (!ALLOWED_MEDIA_PATH_PREFIXES.some(prefix => u.pathname.startsWith(prefix))) return null;
+        if (u.pathname.startsWith('/media/')) {
+            u.searchParams.set('name', 'small');
+            if (!u.searchParams.get('format') && !/\.(?:jpe?g|png|webp|gif)$/i.test(u.pathname)) {
+                u.searchParams.set('format', 'jpg');
+            }
         }
         return u.href;
     } catch {
@@ -145,18 +155,42 @@ function normalizeTweetImageUrl(rawSrc) {
     }
 }
 
-function readImageUrls(article, roots) {
+function collectMediaUrlsFromNodes(nodes, limit) {
     const seen = new Set();
     const urls = [];
-    for (const img of outsideQuote(article, `${AI_SELECTORS.photo} img[src]`, roots)) {
-        const normalized = normalizeTweetImageUrl(img.getAttribute('src') || img.src);
+    for (const node of nodes) {
+        const raw = node.tagName === 'VIDEO'
+            ? (node.getAttribute('poster') || node.poster)
+            : (node.getAttribute('src') || node.src);
+        const normalized = normalizeTweetImageUrl(raw);
         if (normalized && !seen.has(normalized)) {
             seen.add(normalized);
             urls.push(normalized);
-            if (urls.length >= 2) break;
+            if (urls.length >= limit) break;
         }
     }
     return urls;
+}
+
+function readImageUrls(article, roots) {
+    // Priority: outer photos -> outer video/GIF poster thumbnails -> outer link-card thumbnails
+    const outerNodes = [
+        ...outsideQuote(article, `${AI_SELECTORS.photo} img[src]`, roots),
+        ...outsideQuote(article, `${AI_SELECTORS.video} video[poster], video[poster]`, roots),
+        ...outsideQuote(article, `${AI_SELECTORS.video} img[src]`, roots),
+        ...outsideQuote(article, '[data-testid="card.wrapper"] img[src]', roots)
+    ];
+    return collectMediaUrlsFromNodes(outerNodes, 2);
+}
+
+function readQuoteImageUrls(roots) {
+    if (!roots.length) return [];
+    const quoteNodes = roots.flatMap(root => [
+        ...root.querySelectorAll(`${AI_SELECTORS.photo} img[src]`),
+        ...root.querySelectorAll(`${AI_SELECTORS.video} video[poster], video[poster]`),
+        ...root.querySelectorAll(`${AI_SELECTORS.video} img[src]`)
+    ]);
+    return collectMediaUrlsFromNodes(quoteNodes, 1);
 }
 
 function readMedia(article, roots) {
@@ -199,6 +233,7 @@ export async function extractTweetForAi(article) {
         .filter(text => text && text.toLowerCase() !== 'image');
 
     const image_urls = readImageUrls(article, roots);
+    const quote_image_urls = readQuoteImageUrls(roots);
 
     const contextStr = outsideQuote(article, AI_SELECTORS.context, roots).map(textOf).join(' ');
     const reply = /^Replying to\b/i.test(contextStr) || outsideQuote(article, 'span,div', roots).some(el =>
@@ -237,6 +272,7 @@ export async function extractTweetForAi(article) {
         attachment_kinds,
         alt_text,
         ...(image_urls.length ? { image_urls } : {}),
+        ...(quote_image_urls.length ? { quote_image_urls } : {}),
         reply,
         repost,
         language: lang,

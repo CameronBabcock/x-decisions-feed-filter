@@ -25,6 +25,9 @@ export function fingerprintPost(post) {
     if (!Array.isArray(content.image_urls) || !content.image_urls.length) {
         delete content.image_urls;
     }
+    if (!Array.isArray(content.quote_image_urls) || !content.quote_image_urls.length) {
+        delete content.quote_image_urls;
+    }
     return sha256Hex(content);
 }
 

@@ -178,9 +178,13 @@ export class AiFeedService {
                             const toAdd = [];
                             if (prevVersion < 3) toAdd.push('ai_generated_slop');
                             if (prevVersion < 4) toAdd.push('ai_generated_image_slop', 'image_engagement_clickbait');
+                            if (prevVersion < 5) toAdd.push('image_promo_watermark_spam', 'image_slop_infographic', 'image_shock_grossout');
                             for (const id of toAdd) {
                                 if (!merged.categories.includes(id)) merged.categories = [...merged.categories, id];
                             }
+                        }
+                        if (!['auto', 'low', 'medium'].includes(merged.geminiImageResolution)) {
+                            merged.geminiImageResolution = 'auto';
                         }
                         merged.version = DEFAULT_AI_SETTINGS.version;
                         await this.storage.set({ [AI_STORAGE_KEYS.SETTINGS]: merged });
@@ -258,21 +262,33 @@ export class AiFeedService {
         return sha256Hex(this.rubric);
     }
 
-    async getConfigHash() {
-        if (this.settings.provider === 'local' && this.localCapabilities?.config_hash) {
+    async getConfigHash(providerOverride = null) {
+        const provider = providerOverride || this.settings.provider;
+        if (provider === 'local' && this.localCapabilities?.config_hash) {
             return this.localCapabilities.config_hash;
         }
         const rubricHash = await this.getRubricHash();
-        if (this.settings.provider === 'gemini') {
+        if (provider === 'hybrid') {
+            return sha256Hex({
+                provider: 'hybrid',
+                openaiModel: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
+                geminiModel: this.settings.geminiModel || DEFAULT_GEMINI_MODEL,
+                includeImages: this.settings.geminiIncludeImages !== false,
+                imageResolution: this.settings.geminiImageResolution || 'auto',
+                rubricHash
+            });
+        }
+        if (provider === 'gemini') {
             return sha256Hex({
                 provider: 'gemini',
                 model: this.settings.geminiModel || DEFAULT_GEMINI_MODEL,
                 includeImages: this.settings.geminiIncludeImages !== false,
+                imageResolution: this.settings.geminiImageResolution || 'auto',
                 rubricHash
             });
         }
         return sha256Hex({
-            provider: this.settings.provider,
+            provider,
             model: this.settings.openaiModel || DEFAULT_OPENAI_MODEL,
             rubricHash
         });
@@ -285,6 +301,36 @@ export class AiFeedService {
         }
         const rubricHash = await this.getRubricHash();
         const configHash = await this.getConfigHash();
+        if (this.settings.provider === 'hybrid') {
+            const openaiModel = this.settings.openaiModel || DEFAULT_OPENAI_MODEL;
+            const geminiModel = this.settings.geminiModel || DEFAULT_GEMINI_MODEL;
+            const ready = Boolean(this.apiKey && this.geminiApiKey);
+            return {
+                schema_version: '1',
+                ready,
+                provider: 'hybrid',
+                multimodal: this.settings.geminiIncludeImages !== false,
+                semantics: 'noul',
+                model: {
+                    id: `${openaiModel} + ${geminiModel}`,
+                    revision: 'hybrid-v1',
+                    quantization: 'cloud',
+                    runtime: 'Hybrid (OpenAI text + Gemini media)',
+                    package_version: '1',
+                    fingerprint: await sha256Hex({
+                        provider: 'hybrid',
+                        openaiModel,
+                        geminiModel,
+                        includeImages: this.settings.geminiIncludeImages !== false
+                    })
+                },
+                rubric: this.rubric,
+                rubric_hash: rubricHash,
+                config_hash: configHash,
+                limits: { max_body_bytes: 65536, max_prompt_tokens: 16000, max_queue: 48 },
+                error: ready ? this.lastError : 'missing_api_key'
+            };
+        }
         if (this.settings.provider === 'gemini') {
             const modelId = this.settings.geminiModel || DEFAULT_GEMINI_MODEL;
             const ready = Boolean(this.geminiApiKey);
@@ -402,11 +448,13 @@ export class AiFeedService {
 
     async getContentSettings() {
         await this.init();
-        const ready = this.settings.provider === 'gemini'
-            ? Boolean(this.geminiApiKey)
-            : this.settings.provider === 'openai'
-                ? Boolean(this.apiKey)
-                : Boolean(this.localToken);
+        const ready = this.settings.provider === 'hybrid'
+            ? Boolean(this.apiKey && this.geminiApiKey)
+            : this.settings.provider === 'gemini'
+                ? Boolean(this.geminiApiKey)
+                : this.settings.provider === 'openai'
+                    ? Boolean(this.apiKey)
+                    : Boolean(this.localToken);
         return {
             success: true,
             settings: { ...this.settings },
@@ -450,6 +498,8 @@ export class AiFeedService {
             });
             if (this.settings.provider === 'gemini') {
                 await this.setError(cleaned ? null : 'missing_api_key');
+            } else if (this.settings.provider === 'hybrid') {
+                await this.setError(this.apiKey && cleaned ? null : 'missing_api_key');
             }
             this.invalidate();
             this.onSettingsChanged(this.settings);
@@ -468,6 +518,8 @@ export class AiFeedService {
         });
         if (this.settings.provider === 'openai') {
             await this.setError(cleaned ? null : 'missing_api_key');
+        } else if (this.settings.provider === 'hybrid') {
+            await this.setError(cleaned && this.geminiApiKey ? null : 'missing_api_key');
         }
         this.invalidate();
         this.onSettingsChanged(this.settings);
@@ -510,11 +562,15 @@ export class AiFeedService {
                     model: modelToTest,
                     fetchImpl: this.fetchImpl
                 });
-                if (this.settings.provider === 'gemini') await this.setError(null);
+                if (this.settings.provider === 'gemini' || (this.settings.provider === 'hybrid' && this.apiKey && this.geminiApiKey)) {
+                    await this.setError(null);
+                }
                 return { success: true, provider: 'gemini', ...result };
             } catch (error) {
                 const code = error instanceof AiProviderError ? error.code : 'connection_failure';
-                if (this.settings.provider === 'gemini') await this.setError(code);
+                if (this.settings.provider === 'gemini' || (this.settings.provider === 'hybrid' && !candidateKey)) {
+                    await this.setError(code);
+                }
                 return { success: false, error: code, detail: error?.detail || '' };
             }
         }
@@ -528,11 +584,15 @@ export class AiFeedService {
                 model: modelToTest,
                 fetchImpl: this.fetchImpl
             });
-            if (this.settings.provider === 'openai') await this.setError(null);
+            if (this.settings.provider === 'openai' || (this.settings.provider === 'hybrid' && this.apiKey && this.geminiApiKey)) {
+                await this.setError(null);
+            }
             return { success: true, provider: 'openai', ...result };
         } catch (error) {
             const code = error instanceof AiProviderError ? error.code : 'connection_failure';
-            if (this.settings.provider === 'openai') await this.setError(code);
+            if (this.settings.provider === 'openai' || (this.settings.provider === 'hybrid' && !candidateKey)) {
+                await this.setError(code);
+            }
             return { success: false, error: code, detail: error?.detail || '' };
         }
     }
@@ -640,10 +700,15 @@ export class AiFeedService {
         if (!isTest && (settings.enabled === false || settings.mode === 'paused' || shown || allowlisted)) {
             return { decision: preserve() };
         }
-        const canInspectMediaOnly = settings.provider === 'gemini' &&
+        const hasOuterImages = Array.isArray(post.image_urls) && post.image_urls.length > 0;
+        const hasQuoteImages = Array.isArray(post.quote_image_urls) && post.quote_image_urls.length > 0;
+        const hasVisualMedia = settings.geminiIncludeImages !== false && (hasOuterImages || hasQuoteImages);
+        const effectiveProvider = settings.provider === 'hybrid'
+            ? (hasVisualMedia ? 'gemini' : 'openai')
+            : settings.provider;
+        const canInspectMediaOnly = effectiveProvider === 'gemini' &&
             settings.geminiIncludeImages !== false &&
-            Array.isArray(post.image_urls) &&
-            post.image_urls.length > 0;
+            hasOuterImages;
         if (post.flags?.extraction_incomplete || (post.flags?.media_only && !canInspectMediaOnly)) {
             return { decision: decidePost(post, undefined, settings, context) };
         }
@@ -655,9 +720,9 @@ export class AiFeedService {
         try {
             const rubric = this.rubric;
             const rubricHash = await this.getRubricHash();
-            let configHash = await this.getConfigHash();
+            let configHash = await this.getConfigHash(effectiveProvider);
 
-            if (settings.provider === 'local') {
+            if (effectiveProvider === 'local') {
                 if (!this.localToken) throw new AiProviderError('not_paired');
                 if (!this.localCapabilities || Date.now() - this.localCheckedAt > 15000) {
                     this.localCapabilities = await fetchLocalCapabilities({
@@ -671,7 +736,7 @@ export class AiFeedService {
                     throw new AiProviderError(this.localCapabilities?.error || 'unavailable');
                 }
                 configHash = this.localCapabilities.config_hash;
-            } else if (settings.provider === 'gemini') {
+            } else if (effectiveProvider === 'gemini') {
                 if (!this.geminiApiKey) throw new AiProviderError('missing_api_key');
             } else if (!this.apiKey) {
                 throw new AiProviderError('missing_api_key');
@@ -688,7 +753,7 @@ export class AiFeedService {
                         throw new AiProviderError('superseded');
                     }
                     const runOnce = async ms => {
-                        if (settings.provider === 'local') {
+                        if (effectiveProvider === 'local') {
                             return classifyWithLocalServer({
                                 post,
                                 capabilities: this.localCapabilities,
@@ -698,7 +763,7 @@ export class AiFeedService {
                                 fetchImpl: this.fetchImpl
                             });
                         }
-                        if (settings.provider === 'gemini') {
+                        if (effectiveProvider === 'gemini') {
                             return classifyWithGemini({
                                 post,
                                 rubric,
@@ -707,6 +772,7 @@ export class AiFeedService {
                                 apiKey: this.geminiApiKey,
                                 model: settings.geminiModel || DEFAULT_GEMINI_MODEL,
                                 includeImages: settings.geminiIncludeImages !== false,
+                                imageResolution: settings.geminiImageResolution || 'auto',
                                 deadlineMs: ms,
                                 fetchImpl: this.fetchImpl
                             });
@@ -761,10 +827,14 @@ export class AiFeedService {
                 });
                 const outerText = (post.text || '').replace(/\r\n?/g, '\n').trim();
                 const quoteText = (post.quote?.text || '').replace(/\r\n?/g, '\n').trim();
+                const isVideoOnly = Array.isArray(post.attachment_kinds) &&
+                    (post.attachment_kinds.includes('video') || post.attachment_kinds.includes('gif')) &&
+                    !post.attachment_kinds.includes('image');
+                const mediaFallbackLabel = result?.multimodal ? (isVideoOnly ? '[Video post]' : '[Image post]') : '';
                 const rawSnippet = outerText && quoteText
                     ? `${outerText}\n[Quoted] ${quoteText}`
-                    : (outerText || (quoteText ? `[Quoted] ${quoteText}` : (result?.multimodal ? '[Image post]' : '')));
-                const fallbackModel = latest.provider === 'gemini'
+                    : (outerText || (quoteText ? `[Quoted] ${quoteText}` : mediaFallbackLabel));
+                const fallbackModel = effectiveProvider === 'gemini'
                     ? (latest.geminiModel || DEFAULT_GEMINI_MODEL)
                     : (latest.openaiModel || DEFAULT_OPENAI_MODEL);
                 await this.recordEvaluation({
